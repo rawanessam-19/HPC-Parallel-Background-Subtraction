@@ -1,19 +1,29 @@
 #ifndef IMAGE_IO_H
 #define IMAGE_IO_H
 
-#include <opencv2/core.hpp>
 #include <string>
 #include <vector>
 
-// Loads supported image files from a folder in sorted filename order.
-// Images are returned in grayscale.
-std::vector<cv::Mat> loadImages(const std::string& folderPath);
+// Standard C++ grayscale image representation.
+struct GrayImage
+{
+    int width = 0;
+    int height = 0;
 
-// Saves a grayscale image stored as a one-dimensional pixel array.
+    std::vector<unsigned char> pixels;
+
+    // Original input filename, used to preserve frame identity.
+    std::string sourceFilename;
+};
+
+// Loads grayscale images from a folder.
+std::vector<GrayImage> loadImages(
+    const std::string& folderPath
+);
+
+// Saves a grayscale image.
 void saveImage(
-    const std::vector<unsigned char>& pixels,
-    int width,
-    int height,
+    const GrayImage& image,
     const std::string& filePath
 );
 
