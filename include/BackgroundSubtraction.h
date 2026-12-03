@@ -1,12 +1,13 @@
 #ifndef BACKGROUND_SUBTRACTION_H
 #define BACKGROUND_SUBTRACTION_H
 
-#include <opencv2/core.hpp>
-#include <vector>
+#include "ImageIO.h"
+
 #include <string>
+#include <vector>
 
 double runSequentialBackgroundSubtraction(
-    const std::vector<cv::Mat>& frames,
+    const std::vector<GrayImage>& frames,
     const std::vector<float>& background,
     int startFrameIndex,
     int threshold,
