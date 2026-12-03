@@ -1,100 +1,97 @@
-
 #include "Preprocessing.h"
 
-#include <stdexcept>
-#include <cstddef>
+#include <algorithm>
 #include <cmath>
+#include <stdexcept>
+#include <vector>
 
-// Calculate the mean background from the first M frames.
 std::vector<float> calculateMeanBackground(
-    const std::vector<cv::Mat>& frames,
-    int M)
+    const std::vector<GrayImage>& frames,
+    int M
+)
 {
-    // Validate M.
+    if (frames.empty())
+    {
+        throw std::runtime_error("No frames available.");
+    }
+
     if (M <= 0 || M > static_cast<int>(frames.size()))
     {
-        throw std::runtime_error(
-            "Invalid M: it must be between 1 and the number of frames."
-        );
+        throw std::runtime_error("Invalid background frame count.");
     }
 
-    // Validate the first frame.
-    if (frames[0].empty() || frames[0].type() != CV_8UC1)
-    {
-        throw std::runtime_error(
-            "Input frames must be non-empty grayscale images."
-        );
-    }
+    const int width = frames[0].width;
+    const int height = frames[0].height;
 
-    const int width = frames[0].cols;
-    const int height = frames[0].rows;
+    const size_t pixelCount =
+        static_cast<size_t>(width) * height;
 
-    const std::size_t pixelCount =
-        static_cast<std::size_t>(width) * height;
+    std::vector<float> background(pixelCount, 0.0f);
 
-    // Accumulate pixel intensities using floating-point values.
-    std::vector<float> backgroundSum(pixelCount, 0.0f);
-
-    // Process only the first M frames.
+    // Accumulate pixels from the first M frames.
     for (int frameIndex = 0; frameIndex < M; frameIndex++)
     {
-        const cv::Mat& frame = frames[frameIndex];
+        const GrayImage& frame = frames[frameIndex];
 
-        // Validate each frame.
-        if (frame.empty() ||
-            frame.type() != CV_8UC1 ||
-            frame.cols != width ||
-            frame.rows != height)
+        if (frame.width != width || frame.height != height)
         {
             throw std::runtime_error(
-                "Invalid frame or inconsistent frame dimensions."
+                "Frame dimensions do not match."
             );
         }
 
-        // Access each image row.
-        for (int row = 0; row < height; row++)
+        for (size_t pixelIndex = 0;
+             pixelIndex < pixelCount;
+             pixelIndex++)
         {
-            const unsigned char* imageRow =
-                frame.ptr<unsigned char>(row);
-
-            for (int col = 0; col < width; col++)
-            {
-                const std::size_t index =
-                    static_cast<std::size_t>(row) * width + col;
-
-                backgroundSum[index] += imageRow[col];
-            }
+            background[pixelIndex] +=
+                static_cast<float>(frame.pixels[pixelIndex]);
         }
     }
 
-    // Calculate the mean intensity at every pixel.
-    for (std::size_t i = 0; i < pixelCount; i++)
+    // Calculate the mean background.
+    for (size_t pixelIndex = 0;
+         pixelIndex < pixelCount;
+         pixelIndex++)
     {
-        backgroundSum[i] /= static_cast<float>(M);
+        background[pixelIndex] /= static_cast<float>(M);
     }
 
-    return backgroundSum;
+    return background;
 }
 
-
-// Convert the floating-point background into 8-bit pixel values.
-std::vector<unsigned char> backgroundToPixels(
-    const std::vector<float>& background)
+GrayImage backgroundToImage(
+    const std::vector<float>& background,
+    int width,
+    int height
+)
 {
-    std::vector<unsigned char> pixels(background.size());
+    GrayImage image;
 
-    for (std::size_t i = 0; i < background.size(); i++)
+    image.width = width;
+    image.height = height;
+
+    const size_t pixelCount =
+        static_cast<size_t>(width) * height;
+
+    if (background.size() != pixelCount)
+    {
+        throw std::runtime_error(
+            "Background dimensions do not match."
+        );
+    }
+
+    image.pixels.resize(pixelCount);
+
+    for (size_t i = 0; i < pixelCount; i++)
     {
         float value = std::round(background[i]);
 
-        if (value < 0.0f)
-            value = 0.0f;
+        value = std::clamp(value, 0.0f, 255.0f);
 
-        if (value > 255.0f)
-            value = 255.0f;
-
-        pixels[i] = static_cast<unsigned char>(value);
+        image.pixels[i] =
+            static_cast<unsigned char>(value);
     }
 
-    return pixels;
+    return image;
 }

@@ -1,21 +1,29 @@
-
 #include "ImageIO.h"
 
+#include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
-#include <filesystem>
+
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <stdexcept>
+#include <utility>
 
 namespace fs = std::filesystem;
 
-// Load all images from a folder in sorted filename order.
-std::vector<cv::Mat> loadImages(const std::string& folderPath)
+
+// Load images using OpenCV and transfer their pixels
+// into standard C++ vectors.
+std::vector<GrayImage> loadImages(
+    const std::string& folderPath
+)
 {
-    // Check that the folder exists.
-    if (!fs::exists(folderPath) || !fs::is_directory(folderPath))
+    if (!fs::exists(folderPath) ||
+        !fs::is_directory(folderPath))
     {
-        throw std::runtime_error("Invalid input folder: " + folderPath);
+        throw std::runtime_error(
+            "Invalid input folder: " + folderPath
+        );
     }
 
     std::vector<fs::path> files;
@@ -28,104 +36,155 @@ std::vector<cv::Mat> loadImages(const std::string& folderPath)
 
         std::string ext = entry.path().extension().string();
 
-        // Convert extension to lowercase.
         std::transform(
             ext.begin(),
             ext.end(),
             ext.begin(),
-            [](unsigned char c) { return std::tolower(c); }
+            [](unsigned char c)
+            {
+                return static_cast<char>(std::tolower(c));
+            }
         );
 
-        if (ext == ".jpg" || ext == ".jpeg" ||
-            ext == ".png" || ext == ".bmp")
+        if (ext == ".jpg" ||
+            ext == ".jpeg" ||
+            ext == ".png" ||
+            ext == ".bmp")
         {
             files.push_back(entry.path());
         }
     }
 
-    // Sort filenames to preserve frame order.
+    // Sort filenames.
     std::sort(files.begin(), files.end());
 
     if (files.empty())
     {
-        throw std::runtime_error("No images found in input folder.");
+        throw std::runtime_error(
+            "No images found in: " + folderPath
+        );
     }
 
-    std::vector<cv::Mat> images;
+    std::vector<GrayImage> images;
 
     int expectedWidth = 0;
     int expectedHeight = 0;
 
-    // Read images as grayscale.
     for (const auto& file : files)
     {
-        cv::Mat image = cv::imread(
+        // OpenCV operation: read image.
+        cv::Mat mat = cv::imread(
             file.string(),
             cv::IMREAD_GRAYSCALE
         );
 
-        if (image.empty())
+        if (mat.empty())
         {
             throw std::runtime_error(
                 "Failed to read image: " + file.string()
             );
         }
 
-        // Get dimensions from the first image.
         if (images.empty())
         {
-            expectedWidth = image.cols;
-            expectedHeight = image.rows;
+            expectedWidth = mat.cols;
+            expectedHeight = mat.rows;
         }
-        else
+        else if (mat.cols != expectedWidth ||
+                 mat.rows != expectedHeight)
         {
-            // Ensure all frames have identical dimensions.
-            if (image.cols != expectedWidth ||
-                image.rows != expectedHeight)
+            throw std::runtime_error(
+                "Image dimensions do not match: " +
+                file.string()
+            );
+        }
+
+        GrayImage image;
+
+        image.width = mat.cols;
+        image.height = mat.rows;
+        image.sourceFilename = file.filename().string();
+
+        const size_t pixelCount =
+            static_cast<size_t>(image.width) * image.height;
+
+        image.pixels.resize(pixelCount);
+
+        // Copy pixels into standard C++ storage.
+        for (int y = 0; y < image.height; ++y)
+        {
+            const unsigned char* row =
+                mat.ptr<unsigned char>(y);
+
+            for (int x = 0; x < image.width; ++x)
             {
-                throw std::runtime_error(
-                    "Image dimensions do not match: " + file.string()
-                );
+                const size_t index =
+                    static_cast<size_t>(y) * image.width + x;
+
+                image.pixels[index] = row[x];
             }
         }
 
-        images.push_back(image);
+        images.push_back(std::move(image));
     }
 
     return images;
 }
 
 
-// Save a grayscale image from a 1D pixel array.
+// Save an image using OpenCV.
 void saveImage(
-    const std::vector<unsigned char>& pixels,
-    int width,
-    int height,
-    const std::string& filePath)
+    const GrayImage& image,
+    const std::string& filePath
+)
 {
-    // Validate dimensions and pixel count.
-    if (width <= 0 || height <= 0 ||
-        pixels.size() != static_cast<size_t>(width) * height)
-    {
-        throw std::runtime_error("Invalid image dimensions or pixel data.");
-    }
+    const size_t expectedPixels =
+        static_cast<size_t>(image.width) * image.height;
 
-    // Create an 8-bit grayscale image.
-    cv::Mat image(height, width, CV_8UC1);
-
-    // Copy pixels row by row.
-    for (int row = 0; row < height; row++)
+    if (image.width <= 0 ||
+        image.height <= 0 ||
+        image.pixels.size() != expectedPixels)
     {
-        std::copy(
-            pixels.begin() + row * width,
-            pixels.begin() + (row + 1) * width,
-            image.ptr<unsigned char>(row)
+        throw std::runtime_error(
+            "Invalid image dimensions or pixel data."
         );
     }
 
-    // Save the image.
-    if (!cv::imwrite(filePath, image))
+    // Create the output directory.
+    const fs::path outputPath(filePath);
+
+    if (!outputPath.parent_path().empty())
     {
-        throw std::runtime_error("Failed to save image: " + filePath);
+        fs::create_directories(outputPath.parent_path());
+    }
+
+    // OpenCV operation: prepare image for saving.
+    cv::Mat mat(
+        image.height,
+        image.width,
+        CV_8UC1
+    );
+
+    // Copy standard C++ pixels into the OpenCV image buffer.
+    for (int y = 0; y < image.height; ++y)
+    {
+        unsigned char* row =
+            mat.ptr<unsigned char>(y);
+
+        for (int x = 0; x < image.width; ++x)
+        {
+            const size_t index =
+                static_cast<size_t>(y) * image.width + x;
+
+            row[x] = image.pixels[index];
+        }
+    }
+
+    // OpenCV operation: save image.
+    if (!cv::imwrite(filePath, mat))
+    {
+        throw std::runtime_error(
+            "Failed to save image: " + filePath
+        );
     }
 }
