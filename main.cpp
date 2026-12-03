@@ -1,99 +1,101 @@
-
 #include "ImageIO.h"
 #include "Preprocessing.h"
+#include "BackgroundSubtraction.h"
+
 #include <iostream>
 #include <vector>
 #include <string>
 #include <filesystem>
 #include <stdexcept>
 
-namespace fs = std::filesystem;
-
-int main(int argc, char* argv[])
-{
-    try
-    {
-        // Default input and output paths.
-        std::string inputFolder =
+int main() {
+    try {
+        // Configuration
+        const std::string inputFolder =
             "datasets/baseline/highway/input";
 
-        std::string outputFolder =
+        const std::string backgroundOutput =
             "output/preprocessing";
 
-        // Allow the input folder to be provided through command-line arguments.
-        if (argc >= 2)
-        {
-            inputFolder = argv[1];
+        const std::string detectionOutput =
+            "output/sequential/highway";
+
+        const int threshold = 30;
+
+        // Load input frames
+        std::cout << "Loading Highway frames...\n";
+
+        std::vector<cv::Mat> frames = loadImages(inputFolder);
+
+        if (frames.empty()) {
+            throw std::runtime_error("No images found.");
         }
 
-        // Allow the output folder to be provided through command-line arguments.
-        if (argc >= 3)
-        {
-            outputFolder = argv[2];
-        }
+        const int totalFrames = static_cast<int>(frames.size());
 
-        // Number of frames used to calculate the background.
-        const int M = 340;
+        const int width = frames[0].cols;
+        const int height = frames[0].rows;
 
-        std::cout << "====================================" << std::endl;
-        std::cout << "  Background Subtraction - Test" << std::endl;
-        std::cout << "====================================" << std::endl;
+        // Use first 20% for background initialization
+        const int M = static_cast<int>(totalFrames * 0.20);
 
-        // STEP 1: Load dataset frames.
-        std::cout << "\nLoading images..." << std::endl;
+        std::cout << "Number of frames: " << totalFrames << '\n';
+        std::cout << "Image dimensions: "
+                  << width << " x " << height << '\n';
 
-        std::vector<cv::Mat> images = loadImages(inputFolder);
+        std::cout << "Background frames: " << M << '\n';
+        std::cout << "Detection frames: " << totalFrames - M << '\n';
 
-        std::cout << "Images loaded successfully!" << std::endl;
-        std::cout << "Number of frames: " << images.size() << std::endl;
-        std::cout << "Image width: " << images[0].cols << std::endl;
-        std::cout << "Image height: " << images[0].rows << std::endl;
-
-        // STEP 2: Validate the number of frames.
-        if (static_cast<int>(images.size()) < M)
-        {
-            throw std::runtime_error(
-                "Not enough frames to calculate the background."
-            );
-        }
-
-        // STEP 3: Calculate the mean background.
-        std::cout << "\nCalculating mean background..." << std::endl;
+        // Calculate mean background
+        std::cout << "\nCalculating mean background...\n";
 
         std::vector<float> background =
-            calculateMeanBackground(images, M);
+            calculateMeanBackground(frames, M);
 
-        std::cout << "Mean background calculated successfully!" << std::endl;
+        std::cout << "Mean background calculated successfully!\n";
 
-        // STEP 4: Convert the background to 8-bit pixels.
+        // Save mean background image
+        std::filesystem::create_directories(backgroundOutput);
+
         std::vector<unsigned char> backgroundPixels =
             backgroundToPixels(background);
 
-        // STEP 5: Create output directory.
-        fs::create_directories(outputFolder);
-
-        // STEP 6: Save the mean background image.
-        std::string outputPath =
-            outputFolder + "/highway_mean_background.png";
+        std::string backgroundPath =
+            backgroundOutput + "/highway_mean_background.png";
 
         saveImage(
             backgroundPixels,
-            images[0].cols,
-            images[0].rows,
-            outputPath
+            width,
+            height,
+            backgroundPath
         );
 
-        std::cout << "\nBackground image saved successfully!" << std::endl;
-        std::cout << "Output: " << outputPath << std::endl;
-        std::cout << "Frames used: " << M << std::endl;
+        std::cout << "Background saved: "
+                  << backgroundPath << '\n';
 
-        std::cout << "\nProcessing completed successfully!" << std::endl;
+        // Sequential foreground detection
+        std::cout << "\nStarting Sequential Background Subtraction...\n";
+
+        double executionTime = runSequentialBackgroundSubtraction(
+            frames,
+            background,
+            M,
+            threshold,
+            detectionOutput
+        );
+
+        std::cout << "\n========== RESULTS ==========\n";
+        std::cout << "Total frames: " << totalFrames << '\n';
+        std::cout << "Background frames: " << M << '\n';
+        std::cout << "Detection frames: " << totalFrames - M << '\n';
+        std::cout << "Threshold: " << threshold << '\n';
+        std::cout << "Sequential execution time: "
+                  << executionTime << " seconds\n";
+
+        return 0;
     }
-    catch (const std::exception& error)
-    {
-        std::cerr << "\nERROR: " << error.what() << std::endl;
+    catch (const std::exception& e) {
+        std::cerr << "\nERROR: " << e.what() << '\n';
         return 1;
     }
-
-    return 0;
 }
