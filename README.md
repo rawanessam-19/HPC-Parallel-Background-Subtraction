@@ -1,3 +1,4 @@
+
 # Parallel Background Subtraction
 
 ## 1. Project Overview
@@ -31,19 +32,7 @@ Where:
 - `I_i(x,y)`: Pixel intensity at position `(x,y)` in frame `i`.
 - `M`: Number of initial frames used to build the background model.
 
-For the current Highway experiment:
-
-| Parameter | Value |
-|---|---:|
-| Total frames | 1,700 |
-| Background initialization frames (M) | 340 |
-| Background initialization ratio | 20% |
-| Remaining frames for detection | 1,360 |
-| Foreground detection ratio | 80% |
-
-The first 340 frames are used to calculate one mean background image for the Highway sequence. The remaining 1,360 frames are reserved for foreground detection.
-
-This is the current experimental configuration and may be evaluated against alternative initialization sizes later.
+For the current Sequential baseline experiments, the first **20% of each sequence** is used independently to estimate its mean background. The remaining 80% is used for foreground detection.
 
 ### 2.2 Foreground Detection
 
@@ -64,6 +53,8 @@ Where:
 - `TH`: Foreground detection threshold.
 - `255`: Foreground pixel.
 - `0`: Background pixel.
+
+The current Sequential implementation uses `TH = 30`.
 
 The result is a binary foreground mask for each processed frame.
 
@@ -111,27 +102,26 @@ Each sequence contains:
 
 > **Important:** Groundtruth images must not be used for background estimation or foreground detection. They are reserved for evaluation.
 
-### 3.2 Development and Testing Sequence
+### 3.2 Development and Testing Sequences
 
-**Highway (CDnet 2014 / Baseline)** is the primary sequence for development and initial algorithm testing.
+The four selected **Baseline** sequences have completed the Sequential implementation and visual mask inspection:
 
-The planned testing order is:
+1. **Highway**
+2. **Office**
+3. **Pedestrians**
+4. **PETS2006**
 
-1. **Highway:** Initial development, debugging, and comparison of Sequential, OpenMP, and MPI.
-2. **Pedestrians, Office, and PETS2006:** Additional Baseline testing.
-3. **Dynamic Background sequences:** Testing under more challenging background conditions.
-
-The earlier Image I/O verification successfully loaded **2,050 frames from Office**. This was an I/O verification test only. Highway remains the primary development sequence.
+The next implementation stage is to develop and test the OpenMP version, followed by MPI. Dynamic Background sequences remain planned for later testing.
 
 ### 3.3 Background Initialization Per Sequence
 
 Each sequence has its own background model because each sequence represents a different camera view and environment.
 
-For example:
+The first 20% of each sequence's frames are used to calculate its mean background. The generated files are saved under:
 
-- Highway produces `highway_mean_background.png`.
-- Office produces its own mean background image.
-- Pedestrians produces its own mean background image.
+```text
+output/preprocessing/<sequence>/mean_background.png
+```
 
 The background is calculated once per sequence and reused for all its foreground detection frames.
 
@@ -143,12 +133,12 @@ The background is calculated once per sequence and reused for all its foreground
 |---|---|
 | C++ | Programming language |
 | MSVC | C++ compiler |
-| OpenCV | Image reading, writing, and storage |
+| OpenCV | Image reading and writing |
 | OpenMP | Shared-memory parallelism |
 | MPI | Distributed-memory parallelism |
 | Visual Studio Code | Development environment (optional) |
 
-**OpenCV is used only for image reading, writing, and storage.** Background estimation, foreground detection, and parallel processing calculations are implemented manually in C++.
+**OpenCV is used only for image reading and writing.** Background estimation, foreground detection, and parallel processing calculations are implemented manually using standard C++ data structures and operations.
 
 ---
 
@@ -163,12 +153,21 @@ Parallel-Background-Subtraction/
 │
 ├── include/
 │   ├── ImageIO.h
-│   └── Preprocessing.h
+│   ├── Preprocessing.h
+│   └── BackgroundSubtraction.h
 │
 ├── output/
 │   ├── preprocessing/
-│   │   └── highway_mean_background.png
+│   │   ├── highway/
+│   │   ├── office/
+│   │   ├── pedestrians/
+│   │   └── PETS2006/
 │   ├── sequential/
+│   │   ├── highway/
+│   │   ├── office/
+│   │   ├── pedestrians/
+│   │   └── PETS2006/
+│   ├── inspection/
 │   ├── openmp/
 │   └── mpi/
 │
@@ -179,6 +178,7 @@ Parallel-Background-Subtraction/
 │   │   ├── ImageIO.cpp
 │   │   └── Preprocessing.cpp
 │   ├── sequential/
+│   │   └── Sequential.cpp
 │   ├── openmp/
 │   └── mpi/
 │
@@ -186,7 +186,7 @@ Parallel-Background-Subtraction/
 └── README.md
 ```
 
-The structure will be extended as the foreground detection and parallel implementations are developed.
+The Sequential implementation is currently complete for all four selected Baseline sequences. The OpenMP and MPI directories are reserved for the upcoming parallel implementations.
 
 ---
 
@@ -215,22 +215,20 @@ Set the following environment variables according to the local installation dire
 
 The `OPENCV_DIR` directory should contain the OpenCV `build` folder.
 
-The actual installation paths are machine-specific and should not be committed to the repository.
-
 ---
 
-## 8. Build and Run the Preprocessing Stage
+## 8. Build and Run the Sequential Implementation
 
-The current implementation performs the following operations:
+The current multi-sequence Sequential program performs the following operations for each selected Baseline sequence:
 
-1. Loads all frames from the selected input sequence.
-2. Reads images as grayscale.
-3. Validates image dimensions and frame consistency.
-4. Calculates the mean background using the first `M` frames.
-5. Converts the floating-point background into an 8-bit grayscale image.
-6. Saves the resulting mean background image.
+1. Loads the sequence frames as grayscale images.
+2. Uses the first 20% of frames to calculate a separate mean background.
+3. Saves the mean background image.
+4. Processes the remaining 80% of frames using absolute pixel difference.
+5. Applies the binary threshold (`TH = 30`) and saves one foreground mask per detection frame.
+6. Verifies the generated mask count and saves beginning, middle, and end inspection samples.
 
-It does not yet perform foreground detection.
+OpenCV is restricted to image input/output in `src/common/ImageIO.cpp`. The image calculations use standard C++ data structures and operations.
 
 ### 8.1 Open an MSVC Terminal
 
@@ -255,7 +253,7 @@ $env:Path = "$env:OPENCV_DIR\build\x64\vc16\bin;$env:Path"
 From the project root directory, run:
 
 ```powershell
-cl /std:c++17 /EHsc /I"include" /I"$env:OPENCV_DIR\build\include" main.cpp src\common\ImageIO.cpp src\common\Preprocessing.cpp /link /LIBPATH:"$env:OPENCV_DIR\build\x64\vc16\lib" opencv_world510.lib
+cl /std:c++17 /EHsc /I"include" /I"$env:OPENCV_DIR\build\include" main.cpp src\common\ImageIO.cpp src\common\Preprocessing.cpp src\sequential\Sequential.cpp /link /LIBPATH:"$env:OPENCV_DIR\build\x64\vc16\lib" opencv_world510.lib
 ```
 
 If a different OpenCV version is installed, replace `opencv_world510.lib` with the matching library filename and adjust the library directory if necessary.
@@ -266,43 +264,24 @@ If a different OpenCV version is installed, replace `opencv_world510.lib` with t
 .\main.exe
 ```
 
-By default, the program reads:
+The current program runs the four configured Baseline sequences:
+
+- Highway
+- Office
+- Pedestrians
+- PETS2006
+
+For each sequence, the initialization size is calculated as 20% of that sequence's frame count. The foreground threshold is `TH = 30`.
+
+Outputs are saved under:
 
 ```text
-datasets/baseline/highway/input
-```
-
-The current background initialization parameter is:
-
-```cpp
-const int M = 340;
-```
-
-The generated mean background image is saved to:
-
-```text
-output/preprocessing/highway_mean_background.png
+output/preprocessing/
+output/sequential/
+output/inspection/
 ```
 
 Run the program from the project root so that relative paths resolve correctly.
-
-### 8.5 Select a Different Sequence or Output Folder
-
-The program accepts two optional command-line arguments:
-
-```powershell
-.\main.exe "path/to/input/folder" "path/to/output/folder"
-```
-
-For example:
-
-```powershell
-.\main.exe "datasets/baseline/office/input" "output/preprocessing/office"
-```
-
-The paths are relative to the project root. Absolute paths can also be supplied.
-
-The current implementation uses the same configured `M` value for the selected sequence. The initialization size must be adjusted if a different experiment is required.
 
 ---
 
@@ -310,7 +289,9 @@ The current implementation uses the same configured `M` value for the selected s
 
 ### 9.1 Sequential
 
-The Sequential implementation will process the foreground detection workload using one thread and serve as the performance baseline.
+The Sequential implementation processes each sequence using one thread and serves as the correctness and performance baseline.
+
+It is implemented and tested on Highway, Office, Pedestrians, and PETS2006.
 
 ### 9.2 OpenMP
 
@@ -370,82 +351,90 @@ Groundtruth is used only for evaluation, not as an input to the background subtr
 | CDnet 2014 dataset organization | Prepared |
 | MSVC configuration | Tested |
 | OpenCV configuration | Tested |
-| Image loading | Implemented and tested |
-| Grayscale image loading | Implemented and tested |
-| Image dimension validation | Implemented |
-| Image saving | Implemented and tested |
+| Image loading and saving | Implemented and tested |
+| Grayscale image handling and dimension validation | Implemented and tested |
 | Mean background calculation | Implemented and tested |
-| Background image conversion | Implemented and tested |
-| Highway background initialization (340 frames) | Completed |
-| Sequential foreground detection | Pending |
-| OpenMP foreground detection | Pending |
-| MPI foreground detection | Pending |
-| Output mask generation | Pending |
+| Separate 20% background initialization per sequence | Completed |
+| Sequential foreground detection (`TH = 30`) | Completed |
+| Sequential mask generation | Completed for all four Baseline sequences |
+| Sequential mask-count verification | Completed |
+| Visual inspection of beginning, middle, and end masks | Completed for all four Baseline sequences |
+| OpenMP implementation | Pending |
+| MPI implementation | Pending |
+| Pixel-by-pixel comparison across implementations | Pending |
 | Groundtruth-based accuracy evaluation | Pending |
-| Execution-time measurement | Pending |
+| OpenMP and MPI performance measurements | Pending |
 | Speedup and efficiency analysis | Pending |
-| Testing on additional Baseline sequences | Pending |
-| Testing on Dynamic Background sequences | Pending |
+| Dynamic Background sequence testing | Pending |
 
-### 11.1 Completed Image I/O Verification
+### 11.1 Sequential Baseline Results
 
-The earlier Image I/O verification used the **Office** sequence from CDnet 2014 / Baseline.
+The multi-sequence Sequential program was compiled successfully with MSVC and executed successfully on all four selected CDnet 2014 Baseline sequences.
 
-| Item | Verified Result |
-|---|---:|
-| Dataset | CDnet 2014 |
-| Category | Baseline |
-| Sequence | Office |
-| Frames loaded | 2,050 |
-| Frame width | 360 pixels |
-| Frame height | 240 pixels |
-| Input mode | Grayscale |
-| Image saving | Successful |
+| Sequence | Total frames | Background frames (20%) | Detection frames / masks | Dimensions | Execution time (seconds) |
+|---|---:|---:|---:|---:|---:|
+| Highway | 1,700 | 340 | 1,360 | 320 × 240 | 6.3989 |
+| Office | 2,050 | 410 | 1,640 | 360 × 240 | 6.0703 |
+| Pedestrians | 1,099 | 219 | 880 | 360 × 240 | 3.8386 |
+| PETS2006 | 1,200 | 240 | 960 | 720 × 576 | 8.3472 |
+| **Total** | **6,049** | **1,209** | **4,840** | — | **24.6549*** |
 
-This was an earlier I/O test and is separate from the current Highway preprocessing implementation.
+*The total execution time shown is the sum of the four reported per-sequence times, not a separately measured end-to-end runtime.*
 
-### 11.2 Completed Highway Preprocessing
+The program verified that the generated mask count matched the expected number of detection frames for every sequence. Beginning, middle, and end masks were visually inspected for all four sequences.
 
-The current preprocessing implementation was successfully compiled and executed using MSVC and OpenCV.
+**Timing note:** The reported per-sequence time covers foreground detection and mask saving. It excludes image loading and mean-background calculation. It is a Sequential result only; no OpenMP or MPI timing has been measured.
 
-| Item | Verified Result |
-|---|---:|
-| Dataset | CDnet 2014 |
-| Category | Baseline |
-| Sequence | Highway |
-| Total frames loaded | 1,700 |
-| Frame width | 320 pixels |
-| Frame height | 240 pixels |
-| Input mode | Grayscale |
-| Background initialization frames | 340 |
-| Background initialization ratio | 20% |
-| Remaining detection frames | 1,360 |
-| Image saving | Successful |
-| Generated output | `output/preprocessing/highway_mean_background.png` |
+### 11.2 Output Locations
 
-**Generated output:** One mean background image representing the Highway scene, calculated from the first 340 input frames.
-
-The image was visually inspected successfully.
+```text
+output/
+├── preprocessing/
+│   ├── highway/mean_background.png
+│   ├── office/mean_background.png
+│   ├── pedestrians/mean_background.png
+│   └── PETS2006/mean_background.png
+├── sequential/
+│   ├── highway/       # 1,360 masks
+│   ├── office/        # 1,640 masks
+│   ├── pedestrians/  # 880 masks
+│   └── PETS2006/      # 960 masks
+└── inspection/
+    ├── highway/       # beginning, middle, end
+    ├── office/        # beginning, middle, end
+    ├── pedestrians/  # beginning, middle, end
+    └── PETS2006/      # beginning, middle, end
+```
 
 ---
 
-## 12. Remaining Work and Project Goal
+## 12. Remaining Work and Next Steps
 
-The next development stage is **Sequential Foreground Detection**.
+The setup, preprocessing, and Sequential testing stages for the four selected Baseline sequences are complete.
 
-The remaining implementation plan is:
+The next development stage is **OpenMP parallelization**:
 
-1. Implement foreground detection using the generated mean background.
-2. Process the remaining 1,360 Highway frames.
-3. Generate and save one binary foreground mask per detection frame.
-4. Verify the generated masks visually.
-5. Implement the same detection algorithm using OpenMP.
-6. Implement the same detection algorithm using MPI.
-7. Verify that the three implementations produce equivalent results.
-8. Measure execution time for each implementation.
-9. Calculate speedup and parallel efficiency.
-10. Evaluate detection accuracy using CDnet groundtruth.
-11. Repeat testing on additional Baseline and Dynamic Background sequences.
-12. Analyze the results and prepare the final project report.
+1. Parallelize mean-background estimation using OpenMP.
+2. Parallelize foreground difference calculation and thresholding.
+3. Make the thread count configurable and test supported thread counts (for example, 1, 2, 4, and 8).
+4. Generate masks using the same inputs and parameters as the Sequential implementation.
+5. Compare OpenMP masks pixel by pixel against the Sequential masks.
+6. Record OpenMP execution times using a clearly defined timing scope.
 
-The final goal is to implement the same background subtraction method using **Sequential, OpenMP, and MPI**, then compare their correctness and performance across the selected CDnet 2014 sequences.
+After OpenMP, implement MPI:
+
+7. Distribute image or pixel regions among MPI processes and handle uneven workload distribution.
+8. Gather the processed regions and reconstruct complete masks.
+9. Make the process count configurable and test multiple process counts.
+10. Compare MPI masks pixel by pixel against the Sequential masks.
+11. Record MPI execution times.
+
+Then complete evaluation and reporting:
+
+12. Verify CDnet input-to-groundtruth frame mapping and ROI rules.
+13. Calculate TP, FP, TN, FN, Precision, Recall, and F1-score on valid groundtruth pixels.
+14. Test the selected Dynamic Background sequences.
+15. Repeat performance runs, calculate speedup and parallel efficiency, and present the results.
+16. Complete the final report and submission checks, including the instructor/TA policy on AI-generated implementation code.
+
+The final project goal remains to compare the correctness and performance of the Sequential, OpenMP, and MPI implementations using the same background subtraction method and consistent experimental settings.
