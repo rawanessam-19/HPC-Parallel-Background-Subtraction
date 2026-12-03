@@ -1,0 +1,24 @@
+﻿# Dataset
+datasets/
+
+# Generated images and masks
+output/
+
+# Executables and compiled files
+*.exe
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+
+# Build files
+build/
+.vs/
+x64/
+Debug/
+Release/
+# VS Code settings
+.vscode/
