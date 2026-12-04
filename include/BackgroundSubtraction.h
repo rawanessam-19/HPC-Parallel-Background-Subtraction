@@ -6,7 +6,14 @@
 #include <string>
 #include <vector>
 
-double runSequentialBackgroundSubtraction(
+struct ExecutionTimes
+{
+    double computationSeconds = 0.0;
+    double savingSeconds = 0.0;
+    double totalSeconds = 0.0;
+};
+
+ExecutionTimes runSequentialBackgroundSubtraction(
     const std::vector<GrayImage>& frames,
     const std::vector<float>& background,
     int startFrameIndex,

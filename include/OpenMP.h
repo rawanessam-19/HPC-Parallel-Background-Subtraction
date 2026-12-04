@@ -2,6 +2,7 @@
 #define OPENMP_H
 
 #include "ImageIO.h"
+#include "BackgroundSubtraction.h"
 
 #include <string>
 #include <vector>
@@ -12,7 +13,7 @@ std::vector<float> calculateMeanBackgroundOpenMP(
     int numThreads
 );
 
-double runOpenMPBackgroundSubtraction(
+ExecutionTimes runOpenMPBackgroundSubtraction(
     const std::vector<GrayImage>& frames,
     const std::vector<float>& background,
     int startFrameIndex,
