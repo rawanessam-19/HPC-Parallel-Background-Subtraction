@@ -1,10 +1,11 @@
+
 #ifndef IMAGE_IO_H
 #define IMAGE_IO_H
 
 #include <string>
 #include <vector>
 
-// Standard C++ grayscale image representation.
+// Grayscale image representation.
 struct GrayImage
 {
     int width = 0;
@@ -12,16 +13,16 @@ struct GrayImage
 
     std::vector<unsigned char> pixels;
 
-    // Original input filename, used to preserve frame identity.
+    // Original input image filename.
     std::string sourceFilename;
 };
 
-// Loads grayscale images from a folder.
+// Load grayscale images from a folder.
 std::vector<GrayImage> loadImages(
     const std::string& folderPath
 );
 
-// Saves a grayscale image.
+// Save a grayscale image.
 void saveImage(
     const GrayImage& image,
     const std::string& filePath

@@ -7,13 +7,7 @@
 #include <string>
 #include <vector>
 
-std::vector<float> calculateMeanBackgroundOpenMP(
-    const std::vector<GrayImage>& frames,
-    int M,
-    int numThreads
-);
-
-ExecutionTimes runOpenMPBackgroundSubtraction(
+ExecutionTimes runOpenMPPixelBackgroundSubtraction(
     const std::vector<GrayImage>& frames,
     const std::vector<float>& background,
     int startFrameIndex,
