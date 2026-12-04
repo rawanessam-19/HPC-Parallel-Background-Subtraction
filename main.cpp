@@ -1,6 +1,9 @@
 #include "ImageIO.h"
 #include "Preprocessing.h"
 #include "BackgroundSubtraction.h"
+#include "OpenMP.h"
+
+#include <omp.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -23,9 +26,7 @@ const std::vector<std::string> SEQUENCES =
 const double BACKGROUND_RATIO = 0.20;
 const int DEFAULT_THRESHOLD = 30;
 
-std::vector<fs::path> getMaskFiles(
-    const std::string& folder
-)
+std::vector<fs::path> getMaskFiles(const std::string& folder)
 {
     std::vector<fs::path> files;
 
@@ -41,11 +42,8 @@ std::vector<fs::path> getMaskFiles(
             continue;
         }
 
-        const std::string extension =
-            entry.path().extension().string();
-
-        const std::string stem =
-            entry.path().stem().string();
+        const std::string extension = entry.path().extension().string();
+        const std::string stem = entry.path().stem().string();
 
         if (extension == ".png" &&
             stem.size() >= 5 &&
@@ -56,7 +54,6 @@ std::vector<fs::path> getMaskFiles(
     }
 
     std::sort(files.begin(), files.end());
-
     return files;
 }
 
@@ -71,32 +68,53 @@ void saveInspectionSamples(
         return;
     }
 
-    const size_t beginningIndex = 0;
-    const size_t middleIndex = masks.size() / 2;
-    const size_t endIndex = masks.size() - 1;
-
-    const std::string sequenceFolder =
-        (fs::path(inspectionRoot) / sequence).string();
+    const fs::path sequenceFolder =
+        fs::path(inspectionRoot) / sequence;
 
     fs::create_directories(sequenceFolder);
 
     fs::copy_file(
-        masks[beginningIndex],
-        fs::path(sequenceFolder) / "beginning.png",
+        masks.front(),
+        sequenceFolder / "beginning.png",
         fs::copy_options::overwrite_existing
     );
 
     fs::copy_file(
-        masks[middleIndex],
-        fs::path(sequenceFolder) / "middle.png",
+        masks[masks.size() / 2],
+        sequenceFolder / "middle.png",
         fs::copy_options::overwrite_existing
     );
 
     fs::copy_file(
-        masks[endIndex],
-        fs::path(sequenceFolder) / "end.png",
+        masks.back(),
+        sequenceFolder / "end.png",
         fs::copy_options::overwrite_existing
     );
+}
+
+void verifyMaskCount(
+    const std::string& implementation,
+    const std::vector<fs::path>& masks,
+    int expectedCount,
+    bool& allSuccessful
+)
+{
+    std::cout << implementation << " expected masks: "
+              << expectedCount << '\n';
+    std::cout << implementation << " generated masks: "
+              << masks.size() << '\n';
+
+    if (static_cast<int>(masks.size()) != expectedCount)
+    {
+        std::cout << "ERROR: " << implementation
+                  << " mask count mismatch!\n";
+        allSuccessful = false;
+    }
+    else
+    {
+        std::cout << implementation
+                  << " mask count verified successfully.\n";
+    }
 }
 
 int main(int argc, char* argv[])
@@ -105,6 +123,7 @@ int main(int argc, char* argv[])
     {
         int threshold = DEFAULT_THRESHOLD;
         double backgroundRatio = BACKGROUND_RATIO;
+        int numThreads = omp_get_max_threads();
 
         if (argc >= 2)
         {
@@ -116,26 +135,31 @@ int main(int argc, char* argv[])
             backgroundRatio = std::stod(argv[2]);
         }
 
+        if (argc >= 4)
+        {
+            numThreads = std::stoi(argv[3]);
+        }
+
         if (threshold < 0 || threshold > 255)
         {
-            throw std::runtime_error(
-                "Threshold must be between 0 and 255."
-            );
+            throw std::runtime_error("Threshold must be between 0 and 255.");
         }
 
-        if (backgroundRatio <= 0.0 ||
-            backgroundRatio >= 1.0)
+        if (backgroundRatio <= 0.0 || backgroundRatio >= 1.0)
         {
-            throw std::runtime_error(
-                "Background ratio must be between 0 and 1."
-            );
+            throw std::runtime_error("Background ratio must be between 0 and 1.");
         }
 
-        const std::string datasetRoot =
-            "datasets/baseline";
+        if (numThreads <= 0)
+        {
+            throw std::runtime_error("Thread count must be greater than zero.");
+        }
 
-        const std::string outputRoot =
-            "output";
+        omp_set_dynamic(0);
+        omp_set_num_threads(numThreads);
+
+        const std::string datasetRoot = "datasets/baseline";
+        const std::string outputRoot = "output";
 
         const std::string preprocessingRoot =
             outputRoot + "/preprocessing";
@@ -143,16 +167,25 @@ int main(int argc, char* argv[])
         const std::string sequentialRoot =
             outputRoot + "/sequential";
 
+        const std::string openmpPreprocessingRoot =
+            outputRoot + "/preprocessing_openmp";
+
+        const std::string openmpRoot =
+            outputRoot + "/openmp";
+
         const std::string inspectionRoot =
             outputRoot + "/inspection";
 
-        std::cout << "=====================================\n";
-        std::cout << " Sequential Background Subtraction\n";
-        std::cout << "=====================================\n";
+        const std::string openmpInspectionRoot =
+            outputRoot + "/inspection_openmp";
 
+        std::cout << "=====================================\n";
+        std::cout << " Sequential + OpenMP Background Subtraction\n";
+        std::cout << "=====================================\n";
         std::cout << "Threshold: " << threshold << '\n';
         std::cout << "Background ratio: "
-                  << backgroundRatio * 100.0 << "%\n\n";
+                  << backgroundRatio * 100.0 << "%\n";
+        std::cout << "OpenMP threads: " << numThreads << "\n\n";
 
         bool allSuccessful = true;
 
@@ -167,25 +200,35 @@ int main(int argc, char* argv[])
                 const std::string inputFolder =
                     datasetRoot + "/" + sequence + "/input";
 
-                const std::string outputFolder =
+                const std::string sequentialFolder =
                     sequentialRoot + "/" + sequence;
 
-                const std::string backgroundFolder =
+                const std::string sequentialBackgroundFolder =
                     preprocessingRoot + "/" + sequence;
 
-                // Load input frames.
+                const std::string openmpFolder =
+                    openmpRoot + "/" + sequence;
+
+                const std::string openmpBackgroundFolder =
+                    openmpPreprocessingRoot + "/" + sequence;
+
+                // Load the input frames once. Both implementations use
+                // exactly the same images and frame order.
                 std::cout << "Loading images...\n";
 
-                std::vector<GrayImage> frames =
+                const std::vector<GrayImage> frames =
                     loadImages(inputFolder);
 
                 const int totalFrames =
                     static_cast<int>(frames.size());
 
-                // Calculate the number of background frames.
-                int M = static_cast<int>(
-                    totalFrames * backgroundRatio
-                );
+                if (totalFrames == 0)
+                {
+                    throw std::runtime_error("No images were loaded.");
+                }
+
+                const int M =
+                    static_cast<int>(totalFrames * backgroundRatio);
 
                 if (M <= 0 || M >= totalFrames)
                 {
@@ -194,106 +237,178 @@ int main(int argc, char* argv[])
                     );
                 }
 
-                const int detectionFrames =
-                    totalFrames - M;
+                const int detectionFrames = totalFrames - M;
 
-                std::cout << "Total frames: "
-                          << totalFrames << '\n';
-
-                std::cout << "Background frames (M): "
-                          << M << '\n';
-
-                std::cout << "Detection frames: "
-                          << detectionFrames << '\n';
-
+                std::cout << "Total frames: " << totalFrames << '\n';
+                std::cout << "Background frames (M): " << M << '\n';
+                std::cout << "Detection frames: " << detectionFrames << '\n';
                 std::cout << "Image dimensions: "
                           << frames[0].width << " x "
-                          << frames[0].height << '\n';
+                          << frames[0].height << "\n\n";
 
-                // Calculate mean background using first M frames.
-                std::cout << "Calculating mean background...\n";
+                // -------------------------------------------------
+                // 1. SEQUENTIAL IMPLEMENTATION
+                // -------------------------------------------------
+                std::cout << "========== SEQUENTIAL ==========\n";
+                std::cout << "Calculating sequential mean background...\n";
 
-                std::vector<float> background =
+                const std::vector<float> sequentialBackground =
                     calculateMeanBackground(frames, M);
 
-                // Save background image for inspection.
-                GrayImage backgroundImage =
+                const GrayImage sequentialBackgroundImage =
                     backgroundToImage(
-                        background,
+                        sequentialBackground,
                         frames[0].width,
                         frames[0].height
                     );
 
-                fs::create_directories(backgroundFolder);
+                fs::create_directories(sequentialBackgroundFolder);
 
                 saveImage(
-                    backgroundImage,
-                    backgroundFolder + "/mean_background.png"
+                    sequentialBackgroundImage,
+                    sequentialBackgroundFolder + "/mean_background.png"
                 );
 
-                // Clear previous sequential outputs.
-                if (fs::exists(outputFolder))
+                if (fs::exists(sequentialFolder))
                 {
-                    fs::remove_all(outputFolder);
+                    fs::remove_all(sequentialFolder);
                 }
 
-                fs::create_directories(outputFolder);
+                fs::create_directories(sequentialFolder);
 
-                // Run sequential detection.
                 std::cout << "Running sequential detection...\n";
 
-                double executionTime =
+                const double sequentialTime =
                     runSequentialBackgroundSubtraction(
                         frames,
-                        background,
+                        sequentialBackground,
                         M,
                         threshold,
-                        outputFolder
+                        sequentialFolder
                     );
 
-                // Count generated masks.
-                std::vector<fs::path> masks =
-                    getMaskFiles(outputFolder);
+                const std::vector<fs::path> sequentialMasks =
+                    getMaskFiles(sequentialFolder);
 
-                std::cout << std::fixed
-                          << std::setprecision(4);
+                std::cout << std::fixed << std::setprecision(4);
+                std::cout << "Sequential detection and saving time: "
+                          << sequentialTime << " seconds\n";
 
-                std::cout << "Execution time: "
-                          << executionTime << " seconds\n";
+                verifyMaskCount(
+                    "Sequential",
+                    sequentialMasks,
+                    detectionFrames,
+                    allSuccessful
+                );
 
-                std::cout << "Expected masks: "
-                          << detectionFrames << '\n';
+                saveInspectionSamples(
+                    sequence,
+                    sequentialMasks,
+                    inspectionRoot
+                );
 
-                std::cout << "Generated masks: "
-                          << masks.size() << '\n';
+                // -------------------------------------------------
+                // 2. OPENMP IMPLEMENTATION
+                // -------------------------------------------------
+                std::cout << "\n========== OPENMP ==========\n";
+                std::cout << "Calculating OpenMP mean background...\n";
 
-                // Verify the number of generated masks.
-                if (static_cast<int>(masks.size()) != detectionFrames)
+                const std::vector<float> openmpBackground =
+                    calculateMeanBackgroundOpenMP(
+                        frames,
+                        M,
+                        numThreads
+                    );
+
+                const GrayImage openmpBackgroundImage =
+                    backgroundToImage(
+                        openmpBackground,
+                        frames[0].width,
+                        frames[0].height
+                    );
+
+                fs::create_directories(openmpBackgroundFolder);
+
+                saveImage(
+                    openmpBackgroundImage,
+                    openmpBackgroundFolder + "/mean_background.png"
+                );
+
+                if (fs::exists(openmpFolder))
                 {
-                    std::cout << "ERROR: Mask count mismatch!\n";
+                    fs::remove_all(openmpFolder);
+                }
+
+                fs::create_directories(openmpFolder);
+
+                std::cout << "Running OpenMP detection...\n";
+
+                const double openmpTime =
+                    runOpenMPBackgroundSubtraction(
+                        frames,
+                        openmpBackground,
+                        M,
+                        threshold,
+                        numThreads,
+                        openmpFolder
+                    );
+
+                const std::vector<fs::path> openmpMasks =
+                    getMaskFiles(openmpFolder);
+
+                std::cout << "OpenMP detection and saving time: "
+                          << openmpTime << " seconds\n";
+
+                verifyMaskCount(
+                    "OpenMP",
+                    openmpMasks,
+                    detectionFrames,
+                    allSuccessful
+                );
+
+                saveInspectionSamples(
+                    sequence,
+                    openmpMasks,
+                    openmpInspectionRoot
+                );
+
+                // The two mean backgrounds should be identical up to
+                // floating-point representation; masks should match.
+                if (sequentialBackground.size() != openmpBackground.size())
+                {
+                    std::cout << "ERROR: Background vector sizes differ.\n";
                     allSuccessful = false;
                 }
                 else
                 {
-                    std::cout << "Mask count verified successfully.\n";
+                    bool backgroundsMatch = true;
+
+                    for (size_t i = 0; i < sequentialBackground.size(); i++)
+                    {
+                        if (sequentialBackground[i] != openmpBackground[i])
+                        {
+                            backgroundsMatch = false;
+                            break;
+                        }
+                    }
+
+                    std::cout << "Mean background comparison: "
+                              << (backgroundsMatch ? "MATCH" : "DIFFER")
+                              << '\n';
+
+                    if (!backgroundsMatch)
+                    {
+                        allSuccessful = false;
+                    }
                 }
 
-                // Save beginning, middle, and end inspection masks.
-                saveInspectionSamples(
-                    sequence,
-                    masks,
-                    inspectionRoot
-                );
-
-                std::cout << "Mean background saved.\n";
-                std::cout << "Inspection samples saved.\n";
-                std::cout << "Sequence completed.\n\n";
+                std::cout << "Sequential and OpenMP completed for "
+                          << sequence << ".\n\n";
             }
             catch (const std::exception& error)
             {
                 std::cerr << "ERROR in " << sequence
                           << ": " << error.what() << '\n';
-
                 allSuccessful = false;
             }
         }
@@ -302,11 +417,11 @@ int main(int argc, char* argv[])
 
         if (allSuccessful)
         {
-            std::cout << "All sequences completed successfully.\n";
+            std::cout << "All Sequential and OpenMP runs completed successfully.\n";
         }
         else
         {
-            std::cout << "Some sequences failed or had errors.\n";
+            std::cout << "Some sequences failed or need checking.\n";
         }
 
         std::cout << "=====================================\n";
@@ -315,9 +430,7 @@ int main(int argc, char* argv[])
     }
     catch (const std::exception& error)
     {
-        std::cerr << "FATAL ERROR: "
-                  << error.what() << '\n';
-
+        std::cerr << "FATAL ERROR: " << error.what() << '\n';
         return 1;
     }
 }
