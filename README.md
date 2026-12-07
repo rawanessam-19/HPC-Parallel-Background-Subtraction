@@ -111,7 +111,7 @@ The four selected **Baseline** sequences have completed the Sequential implement
 3. **Pedestrians**
 4. **PETS2006**
 
-The next implementation stage is to develop and test the OpenMP version, followed by MPI. Dynamic Background sequences remain planned for later testing.
+The OpenMP version is implemented and verified on all four Baseline sequences. The next stage is MPI. Dynamic Background sequences remain planned for later testing.
 
 ### 3.3 Background Initialization Per Sequence
 
@@ -154,7 +154,8 @@ Parallel-Background-Subtraction/
 ├── include/
 │   ├── ImageIO.h
 │   ├── Preprocessing.h
-│   └── BackgroundSubtraction.h
+│   ├── BackgroundSubtraction.h
+│   └── OpenMP.h
 │
 ├── output/
 │   ├── preprocessing/
@@ -180,13 +181,14 @@ Parallel-Background-Subtraction/
 │   ├── sequential/
 │   │   └── Sequential.cpp
 │   ├── openmp/
+│   │   └── OpenMP.cpp
 │   └── mpi/
 │
 ├── main.cpp
 └── README.md
 ```
 
-The Sequential implementation is currently complete for all four selected Baseline sequences. The OpenMP and MPI directories are reserved for the upcoming parallel implementations.
+The Sequential and OpenMP implementations are complete for all four selected Baseline sequences. The MPI directory is reserved for the upcoming MPI implementation.
 
 ---
 
@@ -258,11 +260,45 @@ cl /std:c++17 /EHsc /I"include" /I"$env:OPENCV_DIR\build\include" main.cpp src\c
 
 If a different OpenCV version is installed, replace `opencv_world510.lib` with the matching library filename and adjust the library directory if necessary.
 
-### 8.4 Run
+### 8.4 Build with OpenMP (MSVC)
+
+The current `main.cpp` runs both the Sequential baseline and the OpenMP experiments. Add the OpenMP source, `/O2` and `/openmp`:
 
 ```powershell
-.\main.exe
+cl /std:c++17 /EHsc /O2 /openmp /I"include" /I"$env:OPENCV_DIR\build\include" main.cpp src\common\ImageIO.cpp src\common\Preprocessing.cpp src\sequential\Sequential.cpp src\openmp\OpenMP.cpp /link /LIBPATH:"$env:OPENCV_DIR\build\x64\vc16\lib" opencv_world510.lib
 ```
+
+**Always build with optimization (`/O2`).** Unoptimized builds make the timing results meaningless.
+
+### 8.5 Alternative Build with MSYS2 g++ (UCRT64)
+
+If MSVC is not available, MSYS2 g++ with the MSYS2 OpenCV package can be used:
+
+```bat
+C:\msys64\usr\bin\bash -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-opencv"
+
+g++ -std=c++17 -O2 -fopenmp -Iinclude -IC:/msys64/ucrt64/include/opencv5 main.cpp src/common/ImageIO.cpp src/common/Preprocessing.cpp src/sequential/Sequential.cpp src/openmp/OpenMP.cpp -lopencv_imgcodecs -lopencv_core -o main.exe
+```
+
+`C:\msys64\ucrt64\bin` must be on `PATH` at run time so the OpenCV DLLs are found. Use the `opencv4` include folder instead if an OpenCV 4.x package is installed.
+
+### 8.6 Run
+
+```powershell
+.\main.exe                                   # all defaults
+.\main.exe --help                            # list options
+.\main.exe --sequences highway --threads 1,2,4,8 --reps 3
+.\main.exe --threads 1,2,4,8,12,16 --reps 5
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--dataset <path>` | `datasets/baseline` | Dataset root |
+| `--sequences a,b,c` | `highway,office,pedestrians,PETS2006` | Sequences to run |
+| `--threads 1,2,4,8` | `1,2,4,8` | OpenMP thread counts to test |
+| `--reps <n>` | `5` | Measured repetitions (plus one warm-up) |
+| `--ratio <r>` | `0.20` | Fraction of frames used for the background |
+| `--threshold <th>` | `30` | Foreground threshold |
 
 The current program runs the four configured Baseline sequences:
 
@@ -276,9 +312,10 @@ For each sequence, the initialization size is calculated as 20% of that sequence
 Outputs are saved under:
 
 ```text
-output/preprocessing/
-output/sequential/
-output/inspection/
+output/sequential/<sequence>/                      # Sequential masks
+output/openmp_scaling/<sequence>/threads_<n>/      # OpenMP masks
+results/openmp_thread_scaling_and_performance_analysis.csv
+results/sequential_openmp_pixel_comparison.csv
 ```
 
 Run the program from the project root so that relative paths resolve correctly.
@@ -295,7 +332,13 @@ It is implemented and tested on Highway, Office, Pedestrians, and PETS2006.
 
 ### 9.2 OpenMP
 
-The OpenMP implementation will distribute image-processing work among multiple threads that share the same memory.
+The OpenMP implementation (`src/openmp/OpenMP.cpp`) independently performs both stages with a configurable thread count:
+
+- **Background estimation** (`calculateMeanBackgroundOpenMP`): the image is split into blocks of 8 rows. Each thread owns whole blocks, so no two threads write the same background pixel (no races, atomics, or reductions). Inside a block, frames are accumulated in the same order as the Sequential version, so the background is bit-identical.
+- **Foreground detection** (`runOpenMPPixelBackgroundSubtraction`): frames are processed in batches of 64. The work unit is one (frame, row) pair. The index is decoded once per row, and the inner pixel loop is contiguous, so it can be vectorized. Each thread writes only its own output rows.
+- **Mask saving**: masks in a batch are written to disk in parallel (`schedule(dynamic, 1)`). Exceptions are collected per mask and rethrown outside the parallel region.
+
+The arithmetic is identical to the Sequential version, so the masks are pixel-identical.
 
 ### 9.3 MPI
 
@@ -343,29 +386,9 @@ Groundtruth is used only for evaluation, not as an input to the background subtr
 
 ---
 
-## 11. Current Implementation Status
+## 11. Results
 
-| Component | Status |
-|---|---|
-| Project folder structure | Prepared |
-| CDnet 2014 dataset organization | Prepared |
-| MSVC configuration | Tested |
-| OpenCV configuration | Tested |
-| Image loading and saving | Implemented and tested |
-| Grayscale image handling and dimension validation | Implemented and tested |
-| Mean background calculation | Implemented and tested |
-| Separate 20% background initialization per sequence | Completed |
-| Sequential foreground detection (`TH = 30`) | Completed |
-| Sequential mask generation | Completed for all four Baseline sequences |
-| Sequential mask-count verification | Completed |
-| Visual inspection of beginning, middle, and end masks | Completed for all four Baseline sequences |
-| OpenMP implementation | Pending |
-| MPI implementation | Pending |
-| Pixel-by-pixel comparison across implementations | Pending |
-| Groundtruth-based accuracy evaluation | Pending |
-| OpenMP and MPI performance measurements | Pending |
-| Speedup and efficiency analysis | Pending |
-| Dynamic Background sequence testing | Pending |
+Task progress and remaining work are tracked in [CHECKLIST.md](CHECKLIST.md).
 
 ### 11.1 Sequential Baseline Results
 
@@ -385,7 +408,33 @@ The program verified that the generated mask count matched the expected number o
 
 **Timing note:** The reported per-sequence time covers foreground detection and mask saving. It excludes image loading and mean-background calculation. It is a Sequential result only; no OpenMP or MPI timing has been measured.
 
-### 11.2 Output Locations
+### 11.2 OpenMP Results
+
+**Test machine:** Intel Core i7-11800H (8 physical cores, 16 logical threads), Windows, MSYS2 g++ 16.2 `-O2 -fopenmp`, OpenCV 5.1.
+**Method:** each configuration has 1 warm-up run and 5 measured runs, and the median is reported. Each version computes its own background. The speedups below are against the Sequential version in the same run.
+
+**Algorithm speedup** (background estimation + foreground detection; excludes image loading and mask saving):
+
+| Threads | Highway | Office | Pedestrians | PETS2006 |
+|---:|---:|---:|---:|---:|
+| 1 | 1.02× | 1.03× | 1.02× | 1.05× |
+| 2 | 2.03× | 2.05× | 2.00× | 2.10× |
+| 4 | 3.78× | 3.87× | 3.83× | 3.89× |
+| 8 | 4.19× | 4.20× | 4.13× | 4.65× |
+| 12 | 5.85× | 5.96× | 5.54× | 4.96× |
+| 16 | 4.81× | 5.03× | 5.70× | 4.70× |
+
+**End-to-end speedup** (including mask saving) reaches 4.4× (Highway), 4.9× (Office), 3.7× (Pedestrians), and 5.4× (PETS2006).
+
+**Correctness:** for every sequence and thread count, the OpenMP background is bit-identical to Sequential, and all masks match pixel by pixel (0 mismatched pixels).
+
+**Observations:**
+- Scaling is near-linear up to 4 threads (94–97% efficiency).
+- Above 8 threads the speedup saturates at about 5–6×. The per-pixel work is one subtraction and one comparison, so the kernel is limited by memory bandwidth, not by computation.
+- 16 threads is slower than 12. The CPU has 8 physical cores, so beyond 8 threads, hyper-threads share a core's resources, and the OS also needs CPU time.
+- The compute times are short (about 0.01–0.35 s), so small run-to-run variation is visible. Larger input sizes are planned for the final benchmark.
+
+### 11.3 Output Locations
 
 ```text
 output/
@@ -408,33 +457,6 @@ output/
 
 ---
 
-## 12. Remaining Work and Next Steps
+## 12. Project Status
 
-The setup, preprocessing, and Sequential testing stages for the four selected Baseline sequences are complete.
-
-The next development stage is **OpenMP parallelization**:
-
-1. Parallelize mean-background estimation using OpenMP.
-2. Parallelize foreground difference calculation and thresholding.
-3. Make the thread count configurable and test supported thread counts (for example, 1, 2, 4, and 8).
-4. Generate masks using the same inputs and parameters as the Sequential implementation.
-5. Compare OpenMP masks pixel by pixel against the Sequential masks.
-6. Record OpenMP execution times using a clearly defined timing scope.
-
-After OpenMP, implement MPI:
-
-7. Distribute image or pixel regions among MPI processes and handle uneven workload distribution.
-8. Gather the processed regions and reconstruct complete masks.
-9. Make the process count configurable and test multiple process counts.
-10. Compare MPI masks pixel by pixel against the Sequential masks.
-11. Record MPI execution times.
-
-Then complete evaluation and reporting:
-
-12. Verify CDnet input-to-groundtruth frame mapping and ROI rules.
-13. Calculate TP, FP, TN, FN, Precision, Recall, and F1-score on valid groundtruth pixels.
-14. Test the selected Dynamic Background sequences.
-15. Repeat performance runs, calculate speedup and parallel efficiency, and present the results.
-16. Complete the final report and submission checks, including the instructor/TA policy on AI-generated implementation code.
-
-The final project goal remains to compare the correctness and performance of the Sequential, OpenMP, and MPI implementations using the same background subtraction method and consistent experimental settings.
+See [CHECKLIST.md](CHECKLIST.md) for the full task checklist, current status, and next steps.

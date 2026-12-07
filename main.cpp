@@ -1,4 +1,3 @@
-
 #include "include/ImageIO.h"
 #include "include/Preprocessing.h"
 #include "include/BackgroundSubtraction.h"
@@ -8,50 +7,130 @@
 #include <opencv2/imgcodecs.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
 
-const std::vector<std::string> SEQUENCES = {
-    "highway", "office", "pedestrians", "PETS2006"
+// =====================================================
+// Run configuration (all overridable from the command line)
+// =====================================================
+struct Config
+{
+    std::string datasetRoot = "datasets/baseline";
+    std::vector<std::string> sequences =
+        {"highway", "office", "pedestrians", "PETS2006"};
+    std::vector<int> threadCounts = {1, 2, 4, 8};
+    int repetitions = 5;
+    double backgroundRatio = 0.20;
+    int threshold = 30;
 };
 
-const std::vector<int> THREAD_COUNTS = {1, 2, 4, 8};
-
-const int MEASURED_REPETITIONS = 5;
-const double BACKGROUND_RATIO = 0.20;
-const int THRESHOLD = 30;
-
-struct MedianTimes
+void printUsage()
 {
-    double computation = 0.0;
-    double saving = 0.0;
-    double total = 0.0;
-};
+    std::cout
+        << "Usage: main.exe [options]\n"
+        << "  --dataset <path>        dataset root (default datasets/baseline)\n"
+        << "  --sequences a,b,c       sequence folder names\n"
+        << "  --threads 1,2,4,8       OpenMP thread counts to test\n"
+        << "  --reps <n>              measured repetitions (default 5)\n"
+        << "  --ratio <r>             background frame ratio (default 0.20)\n"
+        << "  --threshold <th>        foreground threshold (default 30)\n"
+        << "Example: main.exe --sequences highway --threads 1,2,4,6,8,12\n";
+}
 
-struct MaskComparisonResult
+std::vector<std::string> splitCsv(const std::string& text)
 {
-    size_t comparedMasks = 0;
-    uint64_t comparedPixels = 0;
-    uint64_t mismatchedPixels = 0;
+    std::vector<std::string> items;
+    std::stringstream stream(text);
+    std::string item;
 
-    bool filenamesMatch = true;
-    bool dimensionsMatch = true;
-
-    bool matches() const
+    while (std::getline(stream, item, ','))
     {
-        return filenamesMatch &&
-               dimensionsMatch &&
-               mismatchedPixels == 0 &&
-               comparedMasks > 0;
+        if (!item.empty())
+            items.push_back(item);
     }
+
+    return items;
+}
+
+Config parseArgs(int argc, char* argv[])
+{
+    Config cfg;
+
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string arg = argv[i];
+
+        if (arg == "--help" || arg == "-h")
+        {
+            printUsage();
+            std::exit(0);
+        }
+
+        if (i + 1 >= argc)
+            throw std::runtime_error("Missing value for " + arg);
+
+        const std::string value = argv[++i];
+
+        if (arg == "--dataset")
+            cfg.datasetRoot = value;
+        else if (arg == "--sequences")
+            cfg.sequences = splitCsv(value);
+        else if (arg == "--threads")
+        {
+            cfg.threadCounts.clear();
+            for (const std::string& t : splitCsv(value))
+                cfg.threadCounts.push_back(std::stoi(t));
+        }
+        else if (arg == "--reps")
+            cfg.repetitions = std::stoi(value);
+        else if (arg == "--ratio")
+            cfg.backgroundRatio = std::stod(value);
+        else if (arg == "--threshold")
+            cfg.threshold = std::stoi(value);
+        else
+            throw std::runtime_error("Unknown option: " + arg);
+    }
+
+    if (cfg.sequences.empty() || cfg.threadCounts.empty())
+        throw std::runtime_error("Need at least one sequence and one thread count.");
+
+    for (int t : cfg.threadCounts)
+        if (t <= 0)
+            throw std::runtime_error("Thread counts must be positive.");
+
+    if (cfg.repetitions <= 0)
+        throw std::runtime_error("--reps must be positive.");
+
+    if (cfg.backgroundRatio <= 0.0 || cfg.backgroundRatio >= 1.0)
+        throw std::runtime_error("--ratio must be between 0 and 1.");
+
+    return cfg;
+}
+
+// =====================================================
+// Timing helpers
+// =====================================================
+struct RunTimes
+{
+    double background = 0.0;   // background estimation
+    double compute = 0.0;      // foreground detection + threshold
+    double saving = 0.0;       // writing masks
+    double total = 0.0;        // detection + saving (as before)
+
+    double algorithm() const { return background + compute; }
+    double endToEnd() const { return background + total; }
 };
 
 double median(std::vector<double> values)
@@ -69,26 +148,53 @@ double median(std::vector<double> values)
     return (values[middle - 1] + values[middle]) / 2.0;
 }
 
-MedianTimes calculateMedians(
-    const std::vector<ExecutionTimes>& runs)
+RunTimes medianTimes(const std::vector<RunTimes>& runs)
 {
-    std::vector<double> computation;
-    std::vector<double> saving;
-    std::vector<double> total;
+    std::vector<double> bg, comp, save, total;
 
-    for (const ExecutionTimes& run : runs)
+    for (const RunTimes& r : runs)
     {
-        computation.push_back(run.computationSeconds);
-        saving.push_back(run.savingSeconds);
-        total.push_back(run.totalSeconds);
+        bg.push_back(r.background);
+        comp.push_back(r.compute);
+        save.push_back(r.saving);
+        total.push_back(r.total);
     }
 
-    return {
-        median(computation),
-        median(saving),
-        median(total)
-    };
+    RunTimes m;
+    m.background = median(bg);
+    m.compute = median(comp);
+    m.saving = median(save);
+    m.total = median(total);
+    return m;
 }
+
+double secondsSince(Clock::time_point start)
+{
+    return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+double safeDiv(double a, double b)
+{
+    return b > 0.0 ? a / b : 0.0;
+}
+
+// =====================================================
+// Mask comparison (unchanged logic)
+// =====================================================
+struct MaskComparisonResult
+{
+    size_t comparedMasks = 0;
+    uint64_t comparedPixels = 0;
+    uint64_t mismatchedPixels = 0;
+    bool filenamesMatch = true;
+    bool dimensionsMatch = true;
+
+    bool matches() const
+    {
+        return filenamesMatch && dimensionsMatch &&
+               mismatchedPixels == 0 && comparedMasks > 0;
+    }
+};
 
 std::vector<fs::path> getMaskFiles(const std::string& folder)
 {
@@ -102,14 +208,10 @@ std::vector<fs::path> getMaskFiles(const std::string& folder)
         if (!entry.is_regular_file())
             continue;
 
-        const std::string extension =
-            entry.path().extension().string();
+        const std::string extension = entry.path().extension().string();
+        const std::string stem = entry.path().stem().string();
 
-        const std::string stem =
-            entry.path().stem().string();
-
-        if (extension == ".png" &&
-            stem.size() >= 5 &&
+        if (extension == ".png" && stem.size() >= 5 &&
             stem.compare(stem.size() - 5, 5, "_mask") == 0)
         {
             files.push_back(entry.path());
@@ -117,7 +219,6 @@ std::vector<fs::path> getMaskFiles(const std::string& folder)
     }
 
     std::sort(files.begin(), files.end());
-
     return files;
 }
 
@@ -135,25 +236,17 @@ MaskComparisonResult compareMaskFolders(
 
     for (size_t i = 0; i < sequentialMasks.size(); ++i)
     {
-        if (sequentialMasks[i].filename() !=
-            openmpMasks[i].filename())
+        if (sequentialMasks[i].filename() != openmpMasks[i].filename())
         {
             result.filenamesMatch = false;
             continue;
         }
 
-        // OpenCV is used only to read/decode the saved PNG masks.
-        const cv::Mat sequential = cv::imread(
-            sequentialMasks[i].string(),
-            cv::IMREAD_GRAYSCALE);
+        // OpenCV only decodes the PNGs; comparison is manual.
+        const cv::Mat a = cv::imread(sequentialMasks[i].string(), cv::IMREAD_GRAYSCALE);
+        const cv::Mat b = cv::imread(openmpMasks[i].string(), cv::IMREAD_GRAYSCALE);
 
-        const cv::Mat openmp = cv::imread(
-            openmpMasks[i].string(),
-            cv::IMREAD_GRAYSCALE);
-
-        if (sequential.empty() || openmp.empty() ||
-            sequential.rows != openmp.rows ||
-            sequential.cols != openmp.cols)
+        if (a.empty() || b.empty() || a.rows != b.rows || a.cols != b.cols)
         {
             result.dimensionsMatch = false;
             continue;
@@ -161,20 +254,15 @@ MaskComparisonResult compareMaskFolders(
 
         ++result.comparedMasks;
 
-        // Manual C++ pixel-by-pixel comparison.
-        for (int row = 0; row < sequential.rows; ++row)
+        for (int row = 0; row < a.rows; ++row)
         {
-            const unsigned char* a =
-                sequential.ptr<unsigned char>(row);
+            const unsigned char* pa = a.ptr<unsigned char>(row);
+            const unsigned char* pb = b.ptr<unsigned char>(row);
 
-            const unsigned char* b =
-                openmp.ptr<unsigned char>(row);
-
-            for (int col = 0; col < sequential.cols; ++col)
+            for (int col = 0; col < a.cols; ++col)
             {
                 ++result.comparedPixels;
-
-                if (a[col] != b[col])
+                if (pa[col] != pb[col])
                     ++result.mismatchedPixels;
             }
         }
@@ -183,13 +271,24 @@ MaskComparisonResult compareMaskFolders(
     return result;
 }
 
-int main()
+// Bit-exact comparison of two background models.
+bool sameBackground(const std::vector<float>& a, const std::vector<float>& b)
+{
+    return a.size() == b.size() &&
+           std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
+// =====================================================
+// main
+// =====================================================
+int main(int argc, char* argv[])
 {
     try
     {
+        const Config cfg = parseArgs(argc, argv);
+
         omp_set_dynamic(0);
 
-        const std::string datasetRoot = "datasets/baseline";
         const std::string sequentialRoot = "output/sequential";
         const std::string openmpRoot = "output/openmp_scaling";
         const std::string resultsRoot = "results";
@@ -197,336 +296,233 @@ int main()
         fs::create_directories(resultsRoot);
 
         const std::string performanceCsvPath =
-            resultsRoot +
-            "/openmp_thread_scaling_and_performance_analysis.csv";
-
+            resultsRoot + "/openmp_thread_scaling_and_performance_analysis.csv";
         const std::string comparisonCsvPath =
-            resultsRoot +
-            "/sequential_openmp_pixel_comparison.csv";
+            resultsRoot + "/sequential_openmp_pixel_comparison.csv";
 
-        std::ofstream performanceCsv(
-            performanceCsvPath, std::ios::trunc);
-
-        std::ofstream comparisonCsv(
-            comparisonCsvPath, std::ios::trunc);
+        std::ofstream performanceCsv(performanceCsvPath, std::ios::trunc);
+        std::ofstream comparisonCsv(comparisonCsvPath, std::ios::trunc);
 
         if (!performanceCsv || !comparisonCsv)
             throw std::runtime_error("Could not create CSV files.");
 
         performanceCsv
-            << "Sequence,Threads,Measured_Repetitions,"
-            << "Sequential_Median_Compute_s,"
-            << "Sequential_Median_Save_s,"
-            << "Sequential_Median_Total_s,"
-            << "OpenMP_Median_Compute_s,"
-            << "OpenMP_Median_Save_s,"
-            << "OpenMP_Median_Total_s,"
-            << "Compute_Speedup,"
-            << "End_to_End_Speedup,"
-            << "Parallel_Efficiency_Percent,"
-            << "Expected_Masks,"
-            << "Generated_Masks,"
-            << "Pixel_Comparison\n";
+            << "Sequence,Width,Height,Frames,Threads,Max_Hardware_Threads,Repetitions,"
+            << "Seq_Background_s,Seq_Compute_s,Seq_Save_s,Seq_Algorithm_s,Seq_EndToEnd_s,"
+            << "OMP_Background_s,OMP_Compute_s,OMP_Save_s,OMP_Algorithm_s,OMP_EndToEnd_s,"
+            << "Background_Speedup,Compute_Speedup,Algorithm_Speedup,EndToEnd_Speedup,"
+            << "Algorithm_Efficiency_Percent,"
+            << "Background_Identical,Expected_Masks,Generated_Masks,Pixel_Identical\n";
 
         comparisonCsv
-            << "Sequence,Threads,Compared_Masks,"
-            << "Compared_Pixels,Mismatched_Pixels,"
-            << "Filename_Match,Dimensions_Match,"
-            << "Pixel_Identical\n";
+            << "Sequence,Threads,Compared_Masks,Compared_Pixels,Mismatched_Pixels,"
+            << "Filename_Match,Dimensions_Match,Pixel_Identical\n";
 
         bool allSuccessful = true;
 
         std::cout
             << "============================================\n"
             << " Sequential vs OpenMP\n"
-            << " OpenMP Parallel Implementation\n"
             << "============================================\n"
-            << "Warm-up runs: 1\n"
-            << "Measured runs: " << MEASURED_REPETITIONS << "\n"
-            << "Threshold: " << THRESHOLD << "\n"
-            << "Background ratio: "
-            << BACKGROUND_RATIO * 100.0 << "%\n";
+            << "Hardware threads available: " << omp_get_num_procs() << "\n"
+            << "Measured runs: " << cfg.repetitions << " (+1 warm-up)\n"
+            << "Threshold: " << cfg.threshold << "\n"
+            << "Background ratio: " << cfg.backgroundRatio * 100.0 << "%\n";
 
-        for (const std::string& sequence : SEQUENCES)
+        for (const std::string& sequence : cfg.sequences)
         {
-            std::cout
-                << "\n--------------------------------------------\n"
-                << "Sequence: " << sequence << "\n"
-                << "--------------------------------------------\n";
+            std::cout << "\n--------------------------------------------\n"
+                      << "Sequence: " << sequence << "\n"
+                      << "--------------------------------------------\n";
 
             try
             {
+                // Common preprocessing (not timed in the algorithm).
                 const std::vector<GrayImage> frames =
-                    loadImages(
-                        datasetRoot + "/" + sequence + "/input");
+                    loadImages(cfg.datasetRoot + "/" + sequence + "/input");
 
-                if (frames.empty())
-                    throw std::runtime_error(
-                        "No input frames were loaded.");
+                const int totalFrames = static_cast<int>(frames.size());
+                const int M = static_cast<int>(totalFrames * cfg.backgroundRatio);
 
-                const int totalFrames =
-                    static_cast<int>(frames.size());
+                if (M <= 0 || M >= totalFrames)
+                    throw std::runtime_error("Background ratio gives an invalid M.");
 
-                const int backgroundFrames =
-                    static_cast<int>(
-                        totalFrames * BACKGROUND_RATIO);
+                const int expectedMasks = totalFrames - M;
+                const int width = frames[0].width;
+                const int height = frames[0].height;
 
-                const int expectedMasks =
-                    totalFrames - backgroundFrames;
+                std::cout << "Frames: " << totalFrames << " (" << width << "x"
+                          << height << "), M = " << M << "\n";
 
-                // Calculate one common background model.
-                const std::vector<float> background =
-                    calculateMeanBackground(
-                        frames, backgroundFrames);
+                // ------------------------------------
+                // Sequential: own background + detection
+                // ------------------------------------
+                const std::string sequentialFolder = sequentialRoot + "/" + sequence;
 
-                // --------------------------------
-                // Sequential baseline
-                // --------------------------------
+                std::vector<float> sequentialBackground;
+                std::vector<RunTimes> sequentialRuns;
 
-                const std::string sequentialFolder =
-                    sequentialRoot + "/" + sequence;
-
-                const std::string sequentialWarmup =
-                    sequentialFolder + "_warmup_temp";
-
-                fs::remove_all(sequentialWarmup);
-
-                runSequentialBackgroundSubtraction(
-                    frames,
-                    background,
-                    backgroundFrames,
-                    THRESHOLD,
-                    sequentialWarmup);
-
-                fs::remove_all(sequentialWarmup);
-
-                std::vector<ExecutionTimes> sequentialRuns;
-
-                for (int repetition = 1;
-                     repetition <= MEASURED_REPETITIONS;
-                     ++repetition)
+                for (int rep = 0; rep <= cfg.repetitions; ++rep)   // rep 0 = warm-up
                 {
-                    fs::remove_all(sequentialFolder);
+                    const std::string folder =
+                        rep == 0 ? sequentialFolder + "_warmup_temp" : sequentialFolder;
 
-                    const ExecutionTimes times =
-                        runSequentialBackgroundSubtraction(
-                            frames,
-                            background,
-                            backgroundFrames,
-                            THRESHOLD,
-                            sequentialFolder);
+                    fs::remove_all(folder);
 
-                    sequentialRuns.push_back(times);
+                    RunTimes r;
 
-                    std::cout
-                        << "Sequential run " << repetition
-                        << ": compute="
-                        << times.computationSeconds
-                        << "s, save="
-                        << times.savingSeconds
-                        << "s, total="
-                        << times.totalSeconds << "s\n";
-                }
+                    const auto bgStart = Clock::now();
+                    sequentialBackground = calculateMeanBackground(frames, M);
+                    r.background = secondsSince(bgStart);
 
-                const MedianTimes sequentialMedian =
-                    calculateMedians(sequentialRuns);
+                    const ExecutionTimes t = runSequentialBackgroundSubtraction(
+                        frames, sequentialBackground, M, cfg.threshold, folder);
 
-                const std::vector<fs::path> sequentialMasks =
-                    getMaskFiles(sequentialFolder);
+                    r.compute = t.computationSeconds;
+                    r.saving = t.savingSeconds;
+                    r.total = t.totalSeconds;
 
-                if (static_cast<int>(sequentialMasks.size()) !=
-                    expectedMasks)
-                {
-                    throw std::runtime_error(
-                        "Sequential mask count is incorrect.");
-                }
-
-                std::cout
-                    << "Sequential median: compute="
-                    << sequentialMedian.computation
-                    << "s, save="
-                    << sequentialMedian.saving
-                    << "s, total="
-                    << sequentialMedian.total << "s\n";
-
-                // --------------------------------
-                // OpenMP experiments
-                // --------------------------------
-
-                for (const int threadCount : THREAD_COUNTS)
-                {
-                    const std::string outputFolder =
-                        openmpRoot + "/" + sequence +
-                        "/threads_" + std::to_string(threadCount);
-
-                    const std::string warmupFolder =
-                        outputFolder + "_warmup_temp";
-
-                    // One warm-up run.
-                    fs::remove_all(warmupFolder);
-
-                    runOpenMPPixelBackgroundSubtraction(
-                        frames,
-                        background,
-                        backgroundFrames,
-                        THRESHOLD,
-                        threadCount,
-                        warmupFolder);
-
-                    fs::remove_all(warmupFolder);
-
-                    std::vector<ExecutionTimes> openmpRuns;
-
-                    // Five measured runs.
-                    for (int repetition = 1;
-                         repetition <= MEASURED_REPETITIONS;
-                         ++repetition)
+                    if (rep == 0)
                     {
-                        fs::remove_all(outputFolder);
-
-                        const ExecutionTimes times =
-                            runOpenMPPixelBackgroundSubtraction(
-                                frames,
-                                background,
-                                backgroundFrames,
-                                THRESHOLD,
-                                threadCount,
-                                outputFolder);
-
-                        openmpRuns.push_back(times);
-
-                        std::cout
-                            << "OpenMP (" << threadCount
-                            << " threads) run " << repetition
-                            << ": compute="
-                            << times.computationSeconds
-                            << "s, save="
-                            << times.savingSeconds
-                            << "s, total="
-                            << times.totalSeconds << "s\n";
+                        fs::remove_all(folder);
+                        continue;
                     }
 
-                    const MedianTimes openmpMedian =
-                        calculateMedians(openmpRuns);
+                    sequentialRuns.push_back(r);
 
-                    const std::vector<fs::path> openmpMasks =
-                        getMaskFiles(outputFolder);
+                    std::cout << "Sequential run " << rep
+                              << ": bg=" << r.background
+                              << "s, compute=" << r.compute
+                              << "s, save=" << r.saving << "s\n";
+                }
 
-                    const MaskComparisonResult comparison =
-                        compareMaskFolders(
-                            sequentialMasks,
-                            openmpMasks);
+                const RunTimes seq = medianTimes(sequentialRuns);
+                const std::vector<fs::path> sequentialMasks = getMaskFiles(sequentialFolder);
 
-                    const bool identical = comparison.matches();
+                if (static_cast<int>(sequentialMasks.size()) != expectedMasks)
+                    throw std::runtime_error("Sequential mask count is incorrect.");
 
-                    if (static_cast<int>(openmpMasks.size()) !=
-                            expectedMasks ||
-                        !identical)
+                // ------------------------------------
+                // OpenMP: own background + detection
+                // ------------------------------------
+                for (const int threads : cfg.threadCounts)
+                {
+                    const std::string outputFolder =
+                        openmpRoot + "/" + sequence + "/threads_" + std::to_string(threads);
+
+                    std::vector<float> openmpBackground;
+                    std::vector<RunTimes> openmpRuns;
+
+                    for (int rep = 0; rep <= cfg.repetitions; ++rep)   // rep 0 = warm-up
+                    {
+                        const std::string folder =
+                            rep == 0 ? outputFolder + "_warmup_temp" : outputFolder;
+
+                        fs::remove_all(folder);
+
+                        RunTimes r;
+
+                        const auto bgStart = Clock::now();
+                        openmpBackground = calculateMeanBackgroundOpenMP(frames, M, threads);
+                        r.background = secondsSince(bgStart);
+
+                        const ExecutionTimes t = runOpenMPPixelBackgroundSubtraction(
+                            frames, openmpBackground, M, cfg.threshold, threads, folder);
+
+                        r.compute = t.computationSeconds;
+                        r.saving = t.savingSeconds;
+                        r.total = t.totalSeconds;
+
+                        if (rep == 0)
+                        {
+                            fs::remove_all(folder);
+                            continue;
+                        }
+
+                        openmpRuns.push_back(r);
+
+                        std::cout << "OpenMP (" << threads << "T) run " << rep
+                                  << ": bg=" << r.background
+                                  << "s, compute=" << r.compute
+                                  << "s, save=" << r.saving << "s\n";
+                    }
+
+                    const RunTimes omp = medianTimes(openmpRuns);
+
+                    const bool bgIdentical = sameBackground(sequentialBackground, openmpBackground);
+                    const std::vector<fs::path> openmpMasks = getMaskFiles(outputFolder);
+                    const MaskComparisonResult cmp = compareMaskFolders(sequentialMasks, openmpMasks);
+                    const bool identical = cmp.matches();
+
+                    if (!bgIdentical || !identical ||
+                        static_cast<int>(openmpMasks.size()) != expectedMasks)
                     {
                         allSuccessful = false;
                     }
 
-                    const double computeSpeedup =
-                        openmpMedian.computation > 0.0
-                        ? sequentialMedian.computation /
-                          openmpMedian.computation
-                        : 0.0;
-
-                    const double totalSpeedup =
-                        openmpMedian.total > 0.0
-                        ? sequentialMedian.total /
-                          openmpMedian.total
-                        : 0.0;
-
-                    const double efficiency =
-                        (computeSpeedup / threadCount) * 100.0;
+                    const double bgSpeedup = safeDiv(seq.background, omp.background);
+                    const double computeSpeedup = safeDiv(seq.compute, omp.compute);
+                    const double algoSpeedup = safeDiv(seq.algorithm(), omp.algorithm());
+                    const double e2eSpeedup = safeDiv(seq.endToEnd(), omp.endToEnd());
+                    const double efficiency = algoSpeedup / threads * 100.0;
 
                     performanceCsv
-                        << sequence << ','
-                        << threadCount << ','
-                        << MEASURED_REPETITIONS << ','
+                        << sequence << ',' << width << ',' << height << ','
+                        << totalFrames << ',' << threads << ','
+                        << omp_get_num_procs() << ',' << cfg.repetitions << ','
                         << std::setprecision(10)
-                        << sequentialMedian.computation << ','
-                        << sequentialMedian.saving << ','
-                        << sequentialMedian.total << ','
-                        << openmpMedian.computation << ','
-                        << openmpMedian.saving << ','
-                        << openmpMedian.total << ','
-                        << computeSpeedup << ','
-                        << totalSpeedup << ','
+                        << seq.background << ',' << seq.compute << ',' << seq.saving << ','
+                        << seq.algorithm() << ',' << seq.endToEnd() << ','
+                        << omp.background << ',' << omp.compute << ',' << omp.saving << ','
+                        << omp.algorithm() << ',' << omp.endToEnd() << ','
+                        << bgSpeedup << ',' << computeSpeedup << ','
+                        << algoSpeedup << ',' << e2eSpeedup << ','
                         << efficiency << ','
-                        << expectedMasks << ','
-                        << openmpMasks.size() << ','
-                        << (identical ? "YES" : "NO")
-                        << '\n';
+                        << (bgIdentical ? "YES" : "NO") << ','
+                        << expectedMasks << ',' << openmpMasks.size() << ','
+                        << (identical ? "YES" : "NO") << '\n';
 
                     comparisonCsv
-                        << sequence << ','
-                        << threadCount << ','
-                        << comparison.comparedMasks << ','
-                        << comparison.comparedPixels << ','
-                        << comparison.mismatchedPixels << ','
-                        << (comparison.filenamesMatch ? "YES" : "NO")
-                        << ','
-                        << (comparison.dimensionsMatch ? "YES" : "NO")
-                        << ','
-                        << (identical ? "YES" : "NO")
-                        << '\n';
+                        << sequence << ',' << threads << ','
+                        << cmp.comparedMasks << ',' << cmp.comparedPixels << ','
+                        << cmp.mismatchedPixels << ','
+                        << (cmp.filenamesMatch ? "YES" : "NO") << ','
+                        << (cmp.dimensionsMatch ? "YES" : "NO") << ','
+                        << (identical ? "YES" : "NO") << '\n';
 
                     std::cout
-                        << "\nOpenMP (" << threadCount
-                        << " threads) median:\n"
-                        << "Compute: " << openmpMedian.computation
-                        << "s\n"
-                        << "Save: " << openmpMedian.saving
-                        << "s\n"
-                        << "Total: " << openmpMedian.total
-                        << "s\n"
-                        << "Compute speedup: "
-                        << computeSpeedup << "x\n"
-                        << "End-to-end speedup: "
-                        << totalSpeedup << "x\n"
-                        << "Compared masks: "
-                        << comparison.comparedMasks << "\n"
-                        << "Mismatched pixels: "
-                        << comparison.mismatchedPixels << "\n"
-                        << "Pixel identical: "
-                        << (identical ? "YES" : "NO")
-                        << "\n";
+                        << "\nOpenMP (" << threads << " threads) median:\n"
+                        << "  Background speedup: " << bgSpeedup << "x\n"
+                        << "  Compute speedup:    " << computeSpeedup << "x\n"
+                        << "  Algorithm speedup:  " << algoSpeedup << "x"
+                        << " (efficiency " << efficiency << "%)\n"
+                        << "  End-to-end speedup: " << e2eSpeedup << "x\n"
+                        << "  Background identical: " << (bgIdentical ? "YES" : "NO") << "\n"
+                        << "  Masks identical:      " << (identical ? "YES" : "NO")
+                        << " (" << cmp.mismatchedPixels << " mismatched pixels)\n";
                 }
             }
             catch (const std::exception& error)
             {
-                std::cerr
-                    << "ERROR in " << sequence << ": "
-                    << error.what() << '\n';
-
+                std::cerr << "ERROR in " << sequence << ": " << error.what() << '\n';
                 allSuccessful = false;
             }
         }
 
-        performanceCsv.close();
-        comparisonCsv.close();
-
         std::cout
             << "\n============================================\n"
-            << "Experiments completed.\n"
-            << "Performance CSV: "
-            << performanceCsvPath << '\n'
-            << "Pixel comparison CSV: "
-            << comparisonCsvPath << '\n'
-            << (allSuccessful
-                ? "All checks passed.\n"
-                : "Some checks failed. Review the CSV files.\n")
+            << "Performance CSV: " << performanceCsvPath << '\n'
+            << "Pixel comparison CSV: " << comparisonCsvPath << '\n'
+            << (allSuccessful ? "All checks passed.\n"
+                              : "Some checks failed. Review the CSV files.\n")
             << "============================================\n";
 
         return allSuccessful ? 0 : 1;
     }
     catch (const std::exception& error)
     {
-        std::cerr << "FATAL ERROR: "
-                  << error.what() << '\n';
-
+        std::cerr << "FATAL ERROR: " << error.what() << '\n';
+        printUsage();
         return 1;
     }
 }
