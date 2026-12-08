@@ -17,6 +17,11 @@ struct GrayImage
     std::string sourceFilename;
 };
 
+// Load one image as grayscale.
+GrayImage loadImage(
+    const std::string& filePath
+);
+
 // Load grayscale images from a folder.
 std::vector<GrayImage> loadImages(
     const std::string& folderPath

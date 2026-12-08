@@ -12,8 +12,56 @@
 namespace fs = std::filesystem;
 
 
-// Load images using OpenCV and transfer their pixels
-// into standard C++ vectors.
+// Load one image using OpenCV and transfer its pixels
+// into standard C++ storage.
+GrayImage loadImage(
+    const std::string& filePath
+)
+{
+    // OpenCV operation: read image.
+    cv::Mat mat = cv::imread(
+        filePath,
+        cv::IMREAD_GRAYSCALE
+    );
+
+    if (mat.empty())
+    {
+        throw std::runtime_error(
+            "Failed to read image: " + filePath
+        );
+    }
+
+    GrayImage image;
+
+    image.width = mat.cols;
+    image.height = mat.rows;
+    image.sourceFilename = fs::path(filePath).filename().string();
+
+    const size_t pixelCount =
+        static_cast<size_t>(image.width) * image.height;
+
+    image.pixels.resize(pixelCount);
+
+    // Copy pixels into standard C++ storage.
+    for (int y = 0; y < image.height; ++y)
+    {
+        const unsigned char* row =
+            mat.ptr<unsigned char>(y);
+
+        for (int x = 0; x < image.width; ++x)
+        {
+            const size_t index =
+                static_cast<size_t>(y) * image.width + x;
+
+            image.pixels[index] = row[x];
+        }
+    }
+
+    return image;
+}
+
+
+// Load all images of a folder (sorted by filename).
 std::vector<GrayImage> loadImages(
     const std::string& folderPath
 )
@@ -72,57 +120,20 @@ std::vector<GrayImage> loadImages(
 
     for (const auto& file : files)
     {
-        // OpenCV operation: read image.
-        cv::Mat mat = cv::imread(
-            file.string(),
-            cv::IMREAD_GRAYSCALE
-        );
-
-        if (mat.empty())
-        {
-            throw std::runtime_error(
-                "Failed to read image: " + file.string()
-            );
-        }
+        GrayImage image = loadImage(file.string());
 
         if (images.empty())
         {
-            expectedWidth = mat.cols;
-            expectedHeight = mat.rows;
+            expectedWidth = image.width;
+            expectedHeight = image.height;
         }
-        else if (mat.cols != expectedWidth ||
-                 mat.rows != expectedHeight)
+        else if (image.width != expectedWidth ||
+                 image.height != expectedHeight)
         {
             throw std::runtime_error(
                 "Image dimensions do not match: " +
                 file.string()
             );
-        }
-
-        GrayImage image;
-
-        image.width = mat.cols;
-        image.height = mat.rows;
-        image.sourceFilename = file.filename().string();
-
-        const size_t pixelCount =
-            static_cast<size_t>(image.width) * image.height;
-
-        image.pixels.resize(pixelCount);
-
-        // Copy pixels into standard C++ storage.
-        for (int y = 0; y < image.height; ++y)
-        {
-            const unsigned char* row =
-                mat.ptr<unsigned char>(y);
-
-            for (int x = 0; x < image.width; ++x)
-            {
-                const size_t index =
-                    static_cast<size_t>(y) * image.width + x;
-
-                image.pixels[index] = row[x];
-            }
         }
 
         images.push_back(std::move(image));

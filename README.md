@@ -342,9 +342,66 @@ The arithmetic is identical to the Sequential version, so the masks are pixel-id
 
 ### 9.3 MPI
 
-The MPI implementation will divide the workload among multiple processes. It must handle uneven data partitions and gather the processed output.
+The MPI implementation (`src/mpi/MPI.cpp`, header `include/MPIBackgroundSubtraction.h`) is a separate program, `main_mpi.cpp`, because the process count is set by `mpiexec -n P`.
 
-All three approaches will use the same background model, detection threshold, and test frames to ensure a fair comparison.
+- **Input**: only rank 0 reads the dataset. It broadcasts the width, height, frame count and `M` to the other ranks. If loading fails, it broadcasts an error flag so every rank skips that sequence.
+- **Partition** (`makeRowPartition`): image rows are split as evenly as possible. The first `height % P` ranks get one extra row, so uneven splits work. If `P` is larger than the number of rows, the extra ranks get 0 rows. The per-rank pixel counts and offsets are passed directly to `MPI_Scatterv`/`MPI_Gatherv`.
+- **Background estimation** (`calculateMeanBackgroundMPI`): for each of the first `M` frames, rank 0 scatters the rows and each rank adds them to its own slice of the background. Frames are added in the same order as the Sequential version, so the background is bit-identical. The background stays distributed: each rank keeps only its rows.
+- **Foreground detection** (`runMPIBackgroundSubtraction`): for each detection frame, rank 0 scatters the rows, each rank thresholds them against its local background slice, and rank 0 gathers the mask rows (`MPI_Gatherv`) and saves the complete mask.
+- **Verification**: rank 0 also runs the Sequential version in the same launch. It gathers the MPI background to compare it bit for bit, and compares every mask with the Sequential mask pixel by pixel (`src/common/Evaluation.cpp`).
+- **Errors**: an exception after the first collective call ends the whole job with `MPI_Abort`, so no rank is left waiting.
+
+The arithmetic is identical to the Sequential version, so the masks are pixel-identical.
+
+**MPI timing columns** (median of the measured runs):
+
+| Column | Meaning |
+|---|---|
+| `MPI_Background_s` | Wall time of the whole background stage, including scatters (closed by a barrier) |
+| `MPI_Background_Compute_s`, `MPI_Compute_s` | Pixel work only; slowest rank (`MPI_MAX`) |
+| `MPI_Background_Comm_s`, `MPI_Comm_s` | Rank 0's time inside `Scatterv`/`Gatherv` (includes waiting for slower ranks) |
+| `MPI_Save_s` | Rank 0 writing masks |
+| `MPI_Algorithm_ComputeOnly_s` | Background compute + detection compute (**communication excluded**) |
+| `MPI_Algorithm_WithComm_s` | Background stage + detection compute + communication (**communication included**, saving excluded) |
+| `MPI_EndToEnd_s` | Background stage + detection, communication and saving (image loading excluded) |
+
+All three approaches use the same background model, detection threshold, and test frames to ensure a fair comparison.
+
+### 9.4 Build and Run the MPI Implementation
+
+MS-MPI is required: install both the runtime (`mpiexec`) and the SDK (headers and libraries).
+
+**MSVC** (the MS-MPI SDK sets `MSMPI_INC` and `MSMPI_LIB64`):
+
+```powershell
+cl /std:c++17 /EHsc /O2 /I"include" /I"$env:MSMPI_INC" /I"$env:OPENCV_DIR\build\include" main_mpi.cpp src\common\ImageIO.cpp src\common\Preprocessing.cpp src\common\Evaluation.cpp src\sequential\Sequential.cpp src\mpi\MPI.cpp /link /LIBPATH:"$env:MSMPI_LIB64" /LIBPATH:"$env:OPENCV_DIR\build\x64\vc16\lib" msmpi.lib opencv_world510.lib /OUT:main_mpi.exe
+```
+
+**MSYS2 g++ (UCRT64)** (install with `pacman -S mingw-w64-ucrt-x86_64-msmpi`):
+
+```bat
+g++ -std=c++17 -O2 -Iinclude -IC:/msys64/ucrt64/include/opencv5 main_mpi.cpp src/common/ImageIO.cpp src/common/Preprocessing.cpp src/common/Evaluation.cpp src/sequential/Sequential.cpp src/mpi/MPI.cpp -lmsmpi -lopencv_imgcodecs -lopencv_core -o main_mpi.exe
+```
+
+**Run** from the project root:
+
+```powershell
+mpiexec -n 4 .\main_mpi.exe                                  # all defaults
+mpiexec -n 3 .\main_mpi.exe --sequences highway --reps 3     # uneven split (240 rows / 3)
+.\scripts\run_mpi_scaling.ps1 -Processes 1,2,3,4,8           # sweep over process counts
+```
+
+Options: `--dataset`, `--sequences`, `--reps`, `--ratio`, `--threshold` (same meaning as in `main.exe`).
+
+Outputs:
+
+```text
+output/mpi/<sequence>/procs_<P>/                         # MPI masks
+results/mpi_process_scaling_and_performance_analysis.csv  # appended per launch
+results/sequential_mpi_pixel_comparison.csv               # appended per launch
+```
+
+The CSV files are **appended**, so a sweep over process counts collects all rows in one file. `run_mpi_scaling.ps1` deletes the old files first, unless you pass `-KeepOldResults`.
 
 ---
 
