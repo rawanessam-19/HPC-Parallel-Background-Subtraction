@@ -64,10 +64,7 @@ The result is a binary foreground mask for each processed frame.
 
 The project uses the **CDnet 2014 (ChangeDetection.net) Dataset**.
 
-The selected sequences are organized into two categories:
-
-- **Baseline:** Sequences with comparatively stable background conditions.
-- **Dynamic Background:** Sequences containing background motion or other dynamic elements.
+The experiments use the **Baseline** category (sequences with comparatively stable background conditions). The **Dynamic Background** category is listed below for reference but was not used in the final experiments, because a single mean background cannot model moving water or leaves.
 
 ### 3.1 Selected Sequences
 
@@ -104,26 +101,20 @@ Each sequence contains:
 
 ### 3.2 Development and Testing Sequences
 
-The four selected **Baseline** sequences have completed the Sequential implementation and visual mask inspection:
+All three implementations (Sequential, OpenMP and MPI) are complete and verified on the four selected **Baseline** sequences:
 
 1. **Highway**
 2. **Office**
 3. **Pedestrians**
 4. **PETS2006**
 
-The OpenMP version is implemented and verified on all four Baseline sequences. The next stage is MPI. Dynamic Background sequences remain planned for later testing.
+In addition, the first 600 frames of Highway were resized to 320×240, 640×480, 1280×720 and 1920×1080 to measure how performance changes with the input size (see Section 11.4). The resized frames are used for timing only.
 
 ### 3.3 Background Initialization Per Sequence
 
 Each sequence has its own background model because each sequence represents a different camera view and environment.
 
-The first 20% of each sequence's frames are used to calculate its mean background. The generated files are saved under:
-
-```text
-output/preprocessing/<sequence>/mean_background.png
-```
-
-The background is calculated once per sequence and reused for all its foreground detection frames.
+The first 20% of each sequence's frames (`--ratio 0.20`) are used to calculate its mean background. The background is calculated once per sequence, kept in memory, and reused for all of its foreground detection frames.
 
 ---
 
@@ -132,10 +123,11 @@ The background is calculated once per sequence and reused for all its foreground
 | Technology | Purpose |
 |---|---|
 | C++ | Programming language |
-| MSVC | C++ compiler |
+| MSYS2 g++ (UCRT64) or MSVC | C++17 compiler |
+| CMake | Build system (optional, see `CMakeLists.txt`) |
 | OpenCV | Image reading and writing |
 | OpenMP | Shared-memory parallelism |
-| MPI | Distributed-memory parallelism |
+| MS-MPI | Distributed-memory parallelism (MPI) |
 | Visual Studio Code | Development environment (optional) |
 
 **OpenCV is used only for image reading and writing.** Background estimation, foreground detection, and parallel processing calculations are implemented manually using standard C++ data structures and operations.
@@ -145,50 +137,44 @@ The background is calculated once per sequence and reused for all its foreground
 ## 5. Project Structure
 
 ```text
-Parallel-Background-Subtraction/
+HPC-Parallel-Background-Subtraction/
 │
-├── datasets/
-│   ├── baseline/
-│   └── dynamicBackground/
+├── datasets/                 # CDnet 2014 data (not in git)
+│   └── baseline/
 │
 ├── include/
-│   ├── ImageIO.h
-│   ├── Preprocessing.h
 │   ├── BackgroundSubtraction.h
-│   └── OpenMP.h
-│
-├── output/
-│   ├── preprocessing/
-│   │   ├── highway/
-│   │   ├── office/
-│   │   ├── pedestrians/
-│   │   └── PETS2006/
-│   ├── sequential/
-│   │   ├── highway/
-│   │   ├── office/
-│   │   ├── pedestrians/
-│   │   └── PETS2006/
-│   ├── inspection/
-│   ├── openmp/
-│   └── mpi/
-│
-├── results/
+│   ├── Evaluation.h
+│   ├── ImageIO.h
+│   ├── MPIBackgroundSubtraction.h
+│   ├── OpenMP.h
+│   └── Preprocessing.h
 │
 ├── src/
 │   ├── common/
-│   │   ├── ImageIO.cpp
-│   │   └── Preprocessing.cpp
+│   │   ├── Evaluation.cpp     # mask / background comparison
+│   │   ├── ImageIO.cpp        # OpenCV image I/O only
+│   │   └── Preprocessing.cpp  # sequential mean background
 │   ├── sequential/
 │   │   └── Sequential.cpp
 │   ├── openmp/
 │   │   └── OpenMP.cpp
 │   └── mpi/
+│       └── MPI.cpp
 │
-├── main.cpp
+├── scripts/
+│   └── run_mpi_scaling.ps1    # sweep main_mpi.exe over process counts
+│
+├── results/                   # timing and pixel-comparison CSV files
+├── output/                    # generated masks (not in git)
+│
+├── main.cpp                   # Sequential vs OpenMP experiments
+├── main_mpi.cpp               # Sequential vs MPI experiments
+├── CMakeLists.txt
 └── README.md
 ```
 
-The Sequential and OpenMP implementations are complete for all four selected Baseline sequences. The MPI directory is reserved for the upcoming MPI implementation.
+The Sequential, OpenMP and MPI implementations are complete for all four selected Baseline sequences.
 
 ---
 
@@ -219,16 +205,25 @@ The `OPENCV_DIR` directory should contain the OpenCV `build` folder.
 
 ---
 
-## 8. Build and Run the Sequential Implementation
+## 8. Build and Run the Sequential and OpenMP Implementation
 
-The current multi-sequence Sequential program performs the following operations for each selected Baseline sequence:
+`main.exe` runs the Sequential baseline and the OpenMP version for each selected sequence:
 
-1. Loads the sequence frames as grayscale images.
-2. Uses the first 20% of frames to calculate a separate mean background.
-3. Saves the mean background image.
-4. Processes the remaining 80% of frames using absolute pixel difference.
-5. Applies the binary threshold (`TH = 30`) and saves one foreground mask per detection frame.
-6. Verifies the generated mask count and saves beginning, middle, and end inspection samples.
+1. Loads the sequence frames as grayscale images (not timed).
+2. Uses the first 20% of frames to calculate the mean background.
+3. Processes the remaining 80% of frames using absolute pixel difference and the threshold (`TH = 30`), and saves one foreground mask per detection frame.
+4. Repeats steps 2–3 with OpenMP for every requested thread count (1 warm-up + N measured runs, median reported).
+5. Verifies that the OpenMP background is bit-identical and every mask is pixel-identical to the Sequential output, and writes the timing and comparison CSV files.
+
+**Build with CMake (any compiler):**
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+.\build\main.exe --help
+```
+
+This builds `main.exe`, and `main_mpi.exe` when MPI is found. The manual commands below do the same.
 
 OpenCV is restricted to image input/output in `src/common/ImageIO.cpp`. The image calculations use standard C++ data structures and operations.
 
@@ -252,13 +247,7 @@ $env:Path = "$env:OPENCV_DIR\build\x64\vc16\bin;$env:Path"
 
 ### 8.3 Compile
 
-From the project root directory, run:
-
-```powershell
-cl /std:c++17 /EHsc /I"include" /I"$env:OPENCV_DIR\build\include" main.cpp src\common\ImageIO.cpp src\common\Preprocessing.cpp src\sequential\Sequential.cpp /link /LIBPATH:"$env:OPENCV_DIR\build\x64\vc16\lib" opencv_world510.lib
-```
-
-If a different OpenCV version is installed, replace `opencv_world510.lib` with the matching library filename and adjust the library directory if necessary.
+`main.cpp` includes the OpenMP code, so it must be compiled with OpenMP enabled. Use the command in Section 8.4 (MSVC) or 8.5 (MSYS2 g++).
 
 ### 8.4 Build with OpenMP (MSVC)
 
@@ -407,7 +396,7 @@ The CSV files are **appended**, so a sweep over process counts collects all rows
 
 ## 10. Performance Evaluation
 
-The implementations will be compared using:
+The implementations are compared using:
 
 - **Execution Time**
 - **Speedup**
@@ -431,21 +420,13 @@ Efficiency may be reported as a percentage by multiplying the result by `100`.
 
 ### 10.3 Detection Accuracy
 
-Detection quality will be evaluated by comparing the generated foreground masks with their corresponding groundtruth masks.
-
-The evaluation metrics include:
-
-- Precision
-- Recall
-- F1-score
+Correctness of the parallel versions is verified by comparing them with the Sequential output (bit-identical background, pixel-identical masks). Detection quality against the CDnet groundtruth (Precision, Recall, F1-score) was not measured in this version and is left as future work.
 
 Groundtruth is used only for evaluation, not as an input to the background subtraction algorithm.
 
 ---
 
 ## 11. Results
-
-Task progress and remaining work are tracked in [CHECKLIST.md](CHECKLIST.md).
 
 ### 11.1 Sequential Baseline Results
 
@@ -463,7 +444,7 @@ The multi-sequence Sequential program was compiled successfully with MSVC and ex
 
 The program verified that the generated mask count matched the expected number of detection frames for every sequence. Beginning, middle, and end masks were visually inspected for all four sequences.
 
-**Timing note:** The reported per-sequence time covers foreground detection and mask saving. It excludes image loading and mean-background calculation. It is a Sequential result only; no OpenMP or MPI timing has been measured.
+**Timing note:** These first Sequential times cover foreground detection and mask saving, and exclude image loading and background calculation. The OpenMP and MPI comparisons below use the "algorithm time" (background + detection) measured in the same run.
 
 ### 11.2 OpenMP Results
 
@@ -489,31 +470,56 @@ The program verified that the generated mask count matched the expected number o
 - Scaling is near-linear up to 4 threads (94–97% efficiency).
 - Above 8 threads the speedup saturates at about 5–6×. The per-pixel work is one subtraction and one comparison, so the kernel is limited by memory bandwidth, not by computation.
 - 16 threads is slower than 12. The CPU has 8 physical cores, so beyond 8 threads, hyper-threads share a core's resources, and the OS also needs CPU time.
-- The compute times are short (about 0.01–0.35 s), so small run-to-run variation is visible. Larger input sizes are planned for the final benchmark.
+- The compute times are short (about 0.01–0.35 s), so small run-to-run variation is visible. Larger input sizes are tested in Section 11.4.
 
-### 11.3 Output Locations
+### 11.3 MPI Results
+
+Same machine and method (1 warm-up + 5 measured runs, median). Speedup against the Sequential version measured in the same launch.
+
+| Processes | Compute-only speedup (range over the 4 sequences) | Speedup including communication |
+|---:|---:|---:|
+| 1 | 1.15–1.21× | 0.96–1.03× |
+| 2 | 1.96–2.22× | 0.92–1.25× |
+| 3 | 2.72–3.03× | 1.04–1.25× |
+| 4 | 3.23–3.50× | 1.01–1.26× |
+| 8 | 4.77–5.13× | 0.69–1.30× |
+
+**Correctness:** for every sequence and process count, the MPI background is bit-identical and all masks are pixel-identical to Sequential.
+
+**Observations:**
+- The computation scales well (about 5× with 8 processes).
+- Rank 0 scatters every frame and gathers every mask, so on one machine the communication costs about as much as the computation. Including communication, the speedup stays around 1×; only PETS2006 (720×576) reaches 1.3×.
+
+### 11.4 Input Size Results
+
+**Test machine:** Intel Core i7-1255U (2 performance + 8 efficiency cores, 12 threads), Windows, MSYS2 g++ `-O2`, OpenCV 5, MS-MPI. Highway, first 600 frames resized to each size, 1 warm-up + 10 measured runs (median).
+
+| Frame size | Sequential (s) | Best OpenMP (s) | OpenMP speedup | MPI 8 compute-only speedup | MPI with comm. (best P) |
+|---|---:|---:|---:|---:|---:|
+| 320×240 | 0.0513 | 0.0105 (8 thr) | 4.88× | 6.65× | 1.11× (P=2) |
+| 640×480 | 0.1387 | 0.0385 (8 thr) | 3.61× | 7.10× | 1.59× (P=8) |
+| 1280×720 | 0.4485 | 0.1362 (4 thr) | 3.29× | 4.01× | 1.45× (P=4) |
+| 1920×1080 | 0.9810 | 0.2779 (8 thr) | 3.53× | 6.46× | 1.38× (P=4) |
+
+All 44 configurations produced pixel-identical masks. Larger frames amortize fixed overheads better, especially for MPI. On this laptop, OpenMP stops improving after 6–8 threads because only 2 cores are high-performance cores.
+
+### 11.5 Output Locations
 
 ```text
 output/
-├── preprocessing/
-│   ├── highway/mean_background.png
-│   ├── office/mean_background.png
-│   ├── pedestrians/mean_background.png
-│   └── PETS2006/mean_background.png
-├── sequential/
-│   ├── highway/       # 1,360 masks
-│   ├── office/        # 1,640 masks
-│   ├── pedestrians/  # 880 masks
-│   └── PETS2006/      # 960 masks
-└── inspection/
-    ├── highway/       # beginning, middle, end
-    ├── office/        # beginning, middle, end
-    ├── pedestrians/  # beginning, middle, end
-    └── PETS2006/      # beginning, middle, end
+├── sequential/<sequence>/                 # Sequential masks
+├── openmp_scaling/<sequence>/threads_<n>/ # OpenMP masks
+└── mpi/<sequence>/procs_<P>/              # MPI masks
+
+results/
+├── openmp_thread_scaling_and_performance_analysis.csv
+├── sequential_openmp_pixel_comparison.csv
+├── mpi_process_scaling_and_performance_analysis.csv
+└── sequential_mpi_pixel_comparison.csv
 ```
 
 ---
 
 ## 12. Project Status
 
-See [CHECKLIST.md](CHECKLIST.md) for the full task checklist, current status, and next steps.
+The Sequential, OpenMP and MPI implementations are complete, verified, and benchmarked on the four Baseline sequences and on four input sizes. The final report contains the full results, graphs and conclusion.
