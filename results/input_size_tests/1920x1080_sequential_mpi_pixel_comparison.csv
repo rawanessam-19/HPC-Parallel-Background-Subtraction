@@ -1,0 +1,5 @@
+Sequence,Processes,Compared_Masks,Compared_Pixels,Mismatched_Pixels,Filename_Match,Dimensions_Match,Pixel_Identical
+highway,1,480,995328000,0,YES,YES,YES
+highway,2,480,995328000,0,YES,YES,YES
+highway,4,480,995328000,0,YES,YES,YES
+highway,8,480,995328000,0,YES,YES,YES
