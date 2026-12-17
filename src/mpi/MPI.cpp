@@ -1,6 +1,7 @@
 #include "MPIBackgroundSubtraction.h"
 
 #include <cstddef>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
@@ -261,6 +262,7 @@ MPIRankTimes runMPIBackgroundSubtraction(
         static_cast<std::size_t>(localPixels));
 
     const float* const bg = localBackground.data();
+    const float thresholdF = static_cast<float>(threshold);
 
     MPIRankTimes times;
     const double totalStart = MPI_Wtime();
@@ -293,11 +295,10 @@ MPIRankTimes runMPIBackgroundSubtraction(
         {
             const std::size_t pi = static_cast<std::size_t>(i);
 
-            const int difference = std::abs(
-                static_cast<int>(localFrame[pi]) -
-                static_cast<int>(bg[pi]));
+            const float difference = std::fabs(
+                static_cast<float>(localFrame[pi]) - bg[pi]);
 
-            localMask[pi] = (difference > threshold) ? 255 : 0;
+            localMask[pi] = (difference > thresholdF) ? 255 : 0;
         }
 
         const double gatherStart = MPI_Wtime();

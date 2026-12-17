@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cmath>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -163,6 +164,7 @@ ExecutionTimes runOpenMPPixelBackgroundSubtraction(
     ExecutionTimes times;
 
     const float* const bg = background.data();
+    const float thresholdF = static_cast<float>(threshold);
 
     const int detectionFrameCount =
         static_cast<int>(frames.size()) - startFrameIndex;
@@ -236,11 +238,10 @@ ExecutionTimes runOpenMPPixelBackgroundSubtraction(
 
             for (int x = 0; x < width; ++x)
             {
-                const int difference = std::abs(
-                    static_cast<int>(src[x]) -
-                    static_cast<int>(bgRow[x]));
+                const float difference = std::fabs(
+                    static_cast<float>(src[x]) - bgRow[x]);
 
-                dst[x] = (difference > threshold) ? 255 : 0;
+                dst[x] = (difference > thresholdF) ? 255 : 0;
             }
         }
 

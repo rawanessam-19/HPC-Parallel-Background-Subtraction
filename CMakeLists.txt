@@ -24,7 +24,7 @@ endif()
 
 find_package(OpenCV REQUIRED COMPONENTS core imgcodecs)
 find_package(OpenMP REQUIRED)
-find_package(MPI COMPONENTS CXX)
+find_package(MPI REQUIRED COMPONENTS CXX)
 
 # Code shared by both programs (OpenCV is used only for image I/O).
 add_library(bgs_common STATIC

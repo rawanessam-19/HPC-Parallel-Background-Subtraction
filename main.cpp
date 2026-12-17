@@ -168,6 +168,17 @@ RunTimes medianTimes(const std::vector<RunTimes>& runs)
     return m;
 }
 
+// Median of a per-run total, e.g. medianOf(runs, &RunTimes::algorithm).
+// The median of a sum is not the sum of the medians, so totals are
+// computed per run first.
+double medianOf(const std::vector<RunTimes>& runs, double (RunTimes::*total)() const)
+{
+    std::vector<double> values;
+    for (const RunTimes& r : runs)
+        values.push_back((r.*total)());
+    return median(values);
+}
+
 double secondsSince(Clock::time_point start)
 {
     return std::chrono::duration<double>(Clock::now() - start).count();
@@ -397,6 +408,8 @@ int main(int argc, char* argv[])
                 }
 
                 const RunTimes seq = medianTimes(sequentialRuns);
+                const double seqAlgorithm = medianOf(sequentialRuns, &RunTimes::algorithm);
+                const double seqEndToEnd = medianOf(sequentialRuns, &RunTimes::endToEnd);
                 const std::vector<fs::path> sequentialMasks = getMaskFiles(sequentialFolder);
 
                 if (static_cast<int>(sequentialMasks.size()) != expectedMasks)
@@ -448,6 +461,8 @@ int main(int argc, char* argv[])
                     }
 
                     const RunTimes omp = medianTimes(openmpRuns);
+                    const double ompAlgorithm = medianOf(openmpRuns, &RunTimes::algorithm);
+                    const double ompEndToEnd = medianOf(openmpRuns, &RunTimes::endToEnd);
 
                     const bool bgIdentical = sameBackground(sequentialBackground, openmpBackground);
                     const std::vector<fs::path> openmpMasks = getMaskFiles(outputFolder);
@@ -462,8 +477,8 @@ int main(int argc, char* argv[])
 
                     const double bgSpeedup = safeDiv(seq.background, omp.background);
                     const double computeSpeedup = safeDiv(seq.compute, omp.compute);
-                    const double algoSpeedup = safeDiv(seq.algorithm(), omp.algorithm());
-                    const double e2eSpeedup = safeDiv(seq.endToEnd(), omp.endToEnd());
+                    const double algoSpeedup = safeDiv(seqAlgorithm, ompAlgorithm);
+                    const double e2eSpeedup = safeDiv(seqEndToEnd, ompEndToEnd);
                     const double efficiency = algoSpeedup / threads * 100.0;
 
                     performanceCsv
@@ -472,9 +487,9 @@ int main(int argc, char* argv[])
                         << omp_get_num_procs() << ',' << cfg.repetitions << ','
                         << std::setprecision(10)
                         << seq.background << ',' << seq.compute << ',' << seq.saving << ','
-                        << seq.algorithm() << ',' << seq.endToEnd() << ','
+                        << seqAlgorithm << ',' << seqEndToEnd << ','
                         << omp.background << ',' << omp.compute << ',' << omp.saving << ','
-                        << omp.algorithm() << ',' << omp.endToEnd() << ','
+                        << ompAlgorithm << ',' << ompEndToEnd << ','
                         << bgSpeedup << ',' << computeSpeedup << ','
                         << algoSpeedup << ',' << e2eSpeedup << ','
                         << efficiency << ','

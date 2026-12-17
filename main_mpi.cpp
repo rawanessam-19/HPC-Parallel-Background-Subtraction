@@ -186,15 +186,18 @@ struct MPITimes
     double backgroundCompute = 0.0;   // max over ranks, pixel work only
     double backgroundComm = 0.0;      // root time in Scatterv
     double compute = 0.0;             // detection: max over ranks, pixel work only
-    double comm = 0.0;                // detection: root time in Scatterv/Gatherv
+    double comm = 0.0;                // detection: root time inside Scatterv/Gatherv
+                                      // (data transfer + waiting for other ranks)
     double saving = 0.0;              // root writing masks
     double total = 0.0;               // detection + communication + saving (wall)
+    double detectionWall = 0.0;       // detection + communication, excl. saving (wall)
 
-    // Pure parallel work, communication excluded.
+    // Pure parallel work, communication excluded (diagnostic only).
     double algorithmComputeOnly() const { return backgroundCompute + compute; }
 
     // Background stage + detection incl. communication, excl. saving.
-    double algorithmWithComm() const { return backgroundWall + compute + comm; }
+    // Both parts are wall-clock times, so waiting is counted exactly once.
+    double algorithmWithComm() const { return backgroundWall + detectionWall; }
 
     double endToEnd() const { return backgroundWall + total; }
 };
@@ -379,6 +382,9 @@ bool runSequence(
         r.comm = det.communicationSeconds;
         r.saving = det.savingSeconds;
         r.total = det.totalSeconds;
+        // Rank 0 finishes last (it saves after each Gatherv), and all ranks
+        // started together after the barrier, so this is the stage's wall time.
+        r.detectionWall = det.totalSeconds - det.savingSeconds;
 
         if (rep == 0)
         {
@@ -424,6 +430,13 @@ bool runSequence(
     mpi.saving = medianOf(mpiRuns, [](const MPITimes& t) { return t.saving; });
     mpi.total = medianOf(mpiRuns, [](const MPITimes& t) { return t.total; });
 
+    // Totals: median of the per-run totals (not the sum of medians).
+    const double seqAlgorithm = medianOf(sequentialRuns, [](const SequentialTimes& t) { return t.algorithm(); });
+    const double seqEndToEnd = medianOf(sequentialRuns, [](const SequentialTimes& t) { return t.endToEnd(); });
+    const double mpiComputeOnly = medianOf(mpiRuns, [](const MPITimes& t) { return t.algorithmComputeOnly(); });
+    const double mpiWithComm = medianOf(mpiRuns, [](const MPITimes& t) { return t.algorithmWithComm(); });
+    const double mpiEndToEnd = medianOf(mpiRuns, [](const MPITimes& t) { return t.endToEnd(); });
+
     const bool bgIdentical = backgroundsIdentical(sequentialBackground, mpiBackground);
     const std::size_t sequentialMaskCount = listMaskFiles(sequentialFolder).size();
     const std::size_t mpiMaskCount = listMaskFiles(mpiFolder).size();
@@ -435,9 +448,9 @@ bool runSequence(
         static_cast<int>(sequentialMaskCount) == expectedMasks &&
         static_cast<int>(mpiMaskCount) == expectedMasks;
 
-    const double computeSpeedup = safeDiv(seq.algorithm(), mpi.algorithmComputeOnly());
-    const double withCommSpeedup = safeDiv(seq.algorithm(), mpi.algorithmWithComm());
-    const double e2eSpeedup = safeDiv(seq.endToEnd(), mpi.endToEnd());
+    const double computeSpeedup = safeDiv(seqAlgorithm, mpiComputeOnly);
+    const double withCommSpeedup = safeDiv(seqAlgorithm, mpiWithComm);
+    const double e2eSpeedup = safeDiv(seqEndToEnd, mpiEndToEnd);
     const double computeEfficiency = computeSpeedup / processCount * 100.0;
     const double withCommEfficiency = withCommSpeedup / processCount * 100.0;
 
@@ -446,12 +459,12 @@ bool runSequence(
         << totalFrames << ',' << processCount << ',' << cfg.repetitions << ','
         << std::setprecision(10)
         << seq.background << ',' << seq.compute << ',' << seq.saving << ','
-        << seq.algorithm() << ',' << seq.endToEnd() << ','
+        << seqAlgorithm << ',' << seqEndToEnd << ','
         << mpi.backgroundWall << ',' << mpi.backgroundCompute << ','
         << mpi.backgroundComm << ','
         << mpi.compute << ',' << mpi.comm << ',' << mpi.saving << ','
-        << mpi.algorithmComputeOnly() << ',' << mpi.algorithmWithComm() << ','
-        << mpi.endToEnd() << ','
+        << mpiComputeOnly << ',' << mpiWithComm << ','
+        << mpiEndToEnd << ','
         << computeSpeedup << ',' << withCommSpeedup << ',' << e2eSpeedup << ','
         << computeEfficiency << ',' << withCommEfficiency << ','
         << (bgIdentical ? "YES" : "NO") << ','

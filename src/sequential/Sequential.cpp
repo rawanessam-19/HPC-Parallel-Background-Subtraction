@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <cmath>
 #include <cstdlib>
 
 namespace fs = std::filesystem;
@@ -47,11 +48,13 @@ ExecutionTimes runSequentialBackgroundSubtraction(
 
         for (size_t pixelIndex = 0; pixelIndex < pixelCount; ++pixelIndex)
         {
-            const int difference = std::abs(
-                static_cast<int>(currentFrame.pixels[pixelIndex]) -
-                static_cast<int>(background[pixelIndex]));
+            // B(p) stays a float, so |I - B| > TH uses the exact mean.
+            const float difference = std::fabs(
+                static_cast<float>(currentFrame.pixels[pixelIndex]) -
+                background[pixelIndex]);
 
-            mask.pixels[pixelIndex] = (difference > threshold) ? 255 : 0;
+            mask.pixels[pixelIndex] =
+                (difference > static_cast<float>(threshold)) ? 255 : 0;
         }
 
         const auto computationEnd = Clock::now();
