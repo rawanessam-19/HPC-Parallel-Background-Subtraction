@@ -54,7 +54,7 @@ Where:
 - `255`: Foreground pixel.
 - `0`: Background pixel.
 
-The current Sequential implementation uses `TH = 30`.
+The current implementation uses `TH = 30`. The background `B(x,y)` is kept as a `float` (the exact mean), so `|I - B| > TH` is evaluated without rounding the mean. All three versions use the same arithmetic.
 
 The result is a binary foreground mask for each processed frame.
 
@@ -64,7 +64,10 @@ The result is a binary foreground mask for each processed frame.
 
 The project uses the **CDnet 2014 (ChangeDetection.net) Dataset**.
 
-The experiments use the **Baseline** category (sequences with comparatively stable background conditions). The **Dynamic Background** category is listed below for reference but was not used in the final experiments, because a single mean background cannot model moving water or leaves.
+The experiments use two categories:
+
+- **Baseline**: sequences with comparatively stable backgrounds.
+- **Dynamic Background**: sequences with moving water, trees and fountains. They are extra, more varied test inputs for the parallel versions, and they show the limits of a single mean background (see Sections 11.5 and 11.6).
 
 ### 3.1 Selected Sequences
 
@@ -96,6 +99,7 @@ Each sequence contains:
 
 - **`input/`**: Original video frames used by the algorithm.
 - **`groundtruth/`**: Reference foreground masks used only to evaluate the generated results.
+- **`temporalROI.txt`**: The frame range CDnet uses for evaluation (used only by `scripts/accuracy_check.py`).
 
 > **Important:** Groundtruth images must not be used for background estimation or foreground detection. They are reserved for evaluation.
 
@@ -107,6 +111,8 @@ All three implementations (Sequential, OpenMP and MPI) are complete and verified
 2. **Office**
 3. **Pedestrians**
 4. **PETS2006**
+
+They were also run and verified on the six **Dynamic Background** sequences: Boats, Canoe, Fall, Fountain01, Fountain02 and Overpass (see Section 11.5).
 
 In addition, the first 600 frames of Highway were resized to 320×240, 640×480, 1280×720 and 1920×1080 to measure how performance changes with the input size (see Section 11.4). The resized frames are used for timing only.
 
@@ -140,7 +146,8 @@ The first 20% of each sequence's frames (`--ratio 0.20`) are used to calculate i
 HPC-Parallel-Background-Subtraction/
 │
 ├── datasets/                 # CDnet 2014 data (not in git)
-│   └── baseline/
+│   ├── baseline/
+│   └── dynamicBackground/
 │
 ├── include/
 │   ├── BackgroundSubtraction.h
@@ -163,9 +170,16 @@ HPC-Parallel-Background-Subtraction/
 │       └── MPI.cpp
 │
 ├── scripts/
-│   └── run_mpi_scaling.ps1    # sweep main_mpi.exe over process counts
+│   ├── run_mpi_scaling.ps1    # sweep main_mpi.exe over process counts
+│   ├── run_size_tests.ps1     # input-size tests (resize + OpenMP + MPI)
+│   ├── plot_results.py        # makes the graphs in results/graphs/
+│   └── accuracy_check.py      # precision / recall / F1 against the groundtruth
 │
 ├── results/                   # timing and pixel-comparison CSV files
+│   ├── baseline/
+│   ├── dynamic_background/
+│   ├── input_size_tests/
+│   └── graphs/
 ├── output/                    # generated masks (not in git)
 │
 ├── main.cpp                   # Sequential vs OpenMP experiments
@@ -254,7 +268,7 @@ $env:Path = "$env:OPENCV_DIR\build\x64\vc16\bin;$env:Path"
 The current `main.cpp` runs both the Sequential baseline and the OpenMP experiments. Add the OpenMP source, `/O2` and `/openmp`:
 
 ```powershell
-cl /std:c++17 /EHsc /O2 /openmp /I"include" /I"$env:OPENCV_DIR\build\include" main.cpp src\common\ImageIO.cpp src\common\Preprocessing.cpp src\sequential\Sequential.cpp src\openmp\OpenMP.cpp /link /LIBPATH:"$env:OPENCV_DIR\build\x64\vc16\lib" opencv_world510.lib
+cl /std:c++17 /EHsc /O2 /openmp /I"include" /I"$env:OPENCV_DIR\build\include" main.cpp src\common\ImageIO.cpp src\common\Preprocessing.cpp src\common\Evaluation.cpp src\sequential\Sequential.cpp src\openmp\OpenMP.cpp /link /LIBPATH:"$env:OPENCV_DIR\build\x64\vc16\lib" opencv_world510.lib
 ```
 
 **Always build with optimization (`/O2`).** Unoptimized builds make the timing results meaningless.
@@ -266,7 +280,7 @@ If MSVC is not available, MSYS2 g++ with the MSYS2 OpenCV package can be used:
 ```bat
 C:\msys64\usr\bin\bash -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-opencv"
 
-g++ -std=c++17 -O2 -fopenmp -Iinclude -IC:/msys64/ucrt64/include/opencv5 main.cpp src/common/ImageIO.cpp src/common/Preprocessing.cpp src/sequential/Sequential.cpp src/openmp/OpenMP.cpp -lopencv_imgcodecs -lopencv_core -o main.exe
+g++ -std=c++17 -O2 -fopenmp -Iinclude -IC:/msys64/ucrt64/include/opencv5 main.cpp src/common/ImageIO.cpp src/common/Preprocessing.cpp src/common/Evaluation.cpp src/sequential/Sequential.cpp src/openmp/OpenMP.cpp -lopencv_imgcodecs -lopencv_core -o main.exe
 ```
 
 `C:\msys64\ucrt64\bin` must be on `PATH` at run time so the OpenCV DLLs are found. Use the `opencv4` include folder instead if an OpenCV 4.x package is installed.
@@ -277,7 +291,7 @@ g++ -std=c++17 -O2 -fopenmp -Iinclude -IC:/msys64/ucrt64/include/opencv5 main.cp
 .\main.exe                                   # all defaults
 .\main.exe --help                            # list options
 .\main.exe --sequences highway --threads 1,2,4,8 --reps 3
-.\main.exe --threads 1,2,4,8,12,16 --reps 5
+.\main.exe --threads 1,2,4,6,8,10,12,16 --reps 5
 ```
 
 | Option | Default | Meaning |
@@ -307,7 +321,22 @@ results/openmp_thread_scaling_and_performance_analysis.csv
 results/sequential_openmp_pixel_comparison.csv
 ```
 
-Run the program from the project root so that relative paths resolve correctly.
+Run the program from the project root so that relative paths resolve correctly. The program writes its CSV files directly into `results/` (overwriting them); the committed Baseline results were then moved to `results/baseline/`.
+
+**Dynamic Background run.** To test the Dynamic Background sequences without overwriting other CSVs, run from a separate folder under `output/` and copy the CSVs afterwards:
+
+```powershell
+$P = (Get-Location).Path
+$run = "$P\output\dynamic-run"; $seqs = "boats,canoe,fall,fountain01,fountain02,overpass"
+New-Item -ItemType Directory -Force $run | Out-Null; Push-Location $run
+& "$P\main.exe" --dataset "$P\datasets\dynamicBackground" --sequences $seqs --threads 1,2,4,6,8,10,12,16 --reps 5
+& "$P\scripts\run_mpi_scaling.ps1" -Exe "$P\main_mpi.exe" -Processes 1,2,3,4,7,8 -ExtraArgs '--dataset',"$P\datasets\dynamicBackground",'--sequences',$seqs,'--reps','5'
+Pop-Location
+New-Item -ItemType Directory -Force results\dynamic_background | Out-Null
+Copy-Item "$run\results\*.csv" results\dynamic_background\ -Force
+```
+
+**Input-size run.** `scripts/run_size_tests.ps1` resizes the first 600 Highway frames and runs both programs inside `output/size-tests/` (see the comments at the top of the script). Its merged CSVs are then copied to `results/input_size_tests/`.
 
 ---
 
@@ -351,8 +380,10 @@ The arithmetic is identical to the Sequential version, so the masks are pixel-id
 | `MPI_Background_Comm_s`, `MPI_Comm_s` | Rank 0's time inside `Scatterv`/`Gatherv` (includes waiting for slower ranks) |
 | `MPI_Save_s` | Rank 0 writing masks |
 | `MPI_Algorithm_ComputeOnly_s` | Background compute + detection compute (**communication excluded**) |
-| `MPI_Algorithm_WithComm_s` | Background stage + detection compute + communication (**communication included**, saving excluded) |
+| `MPI_Algorithm_WithComm_s` | Background stage wall time + detection wall time (**communication and waiting included, counted once**; saving excluded) |
 | `MPI_EndToEnd_s` | Background stage + detection, communication and saving (image loading excluded) |
+
+Every total (algorithm, with communication, end-to-end) is the **median of the per-run totals**, not the sum of the medians of its parts.
 
 All three approaches use the same background model, detection threshold, and test frames to ensure a fair comparison.
 
@@ -377,7 +408,7 @@ g++ -std=c++17 -O2 -Iinclude -IC:/msys64/ucrt64/include/opencv5 main_mpi.cpp src
 ```powershell
 mpiexec -n 4 .\main_mpi.exe                                  # all defaults
 mpiexec -n 3 .\main_mpi.exe --sequences highway --reps 3     # uneven split (240 rows / 3)
-.\scripts\run_mpi_scaling.ps1 -Processes 1,2,3,4,8           # sweep over process counts
+.\scripts\run_mpi_scaling.ps1 -Processes 1,2,3,4,7,8 -ExtraArgs '--reps','5'   # sweep over process counts
 ```
 
 Options: `--dataset`, `--sequences`, `--reps`, `--ratio`, `--threshold` (same meaning as in `main.exe`).
@@ -390,7 +421,7 @@ results/mpi_process_scaling_and_performance_analysis.csv  # appended per launch
 results/sequential_mpi_pixel_comparison.csv               # appended per launch
 ```
 
-The CSV files are **appended**, so a sweep over process counts collects all rows in one file. `run_mpi_scaling.ps1` deletes the old files first, unless you pass `-KeepOldResults`.
+The CSV files are **appended** (in `results/`), so a sweep over process counts collects all rows in one file. `run_mpi_scaling.ps1` deletes the old files first, unless you pass `-KeepOldResults`.
 
 ---
 
@@ -420,7 +451,7 @@ Efficiency may be reported as a percentage by multiplying the result by `100`.
 
 ### 10.3 Detection Accuracy
 
-Correctness of the parallel versions is verified by comparing them with the Sequential output (bit-identical background, pixel-identical masks). Detection quality against the CDnet groundtruth (Precision, Recall, F1-score) was not measured in this version and is left as future work.
+Correctness of the parallel versions is verified by comparing them with the Sequential output (bit-identical background, pixel-identical masks). Detection quality against the CDnet groundtruth (Precision, Recall, F1-score) is measured on a sample of frames by `scripts/accuracy_check.py` (see Section 11.6).
 
 Groundtruth is used only for evaluation, not as an input to the background subtraction algorithm.
 
@@ -428,98 +459,187 @@ Groundtruth is used only for evaluation, not as an input to the background subtr
 
 ## 11. Results
 
+All results below come from the final code, on one machine:
+
+**Test machine:** Intel Core i7-11800H (8 physical cores, 16 logical threads), Windows 10, MSYS2 g++ 16.2 `-O2`, OpenCV 5, MS-MPI 10.1.
+**Method:** each configuration has 1 warm-up run plus N measured runs (N = 5 for the Baseline and Dynamic Background sequences, N = 10 for the input sizes), and the median is reported. Speedups are against the Sequential version measured in the same run. Graphs are in `results/graphs/` (made by `scripts/plot_results.py`).
+
+**Test coverage:** 192 configurations in total, all with a bit-identical background and pixel-identical masks (0 mismatched pixels):
+
+| Experiment | Inputs | OpenMP threads | MPI processes | Configurations |
+|---|---|---|---|---:|
+| Baseline | 4 CDnet sequences | 1, 2, 4, 6, 8, 10, 12, 16 | 1, 2, 3, 4, 7, 8 | 56 |
+| Dynamic Background | 6 CDnet sequences | 1, 2, 4, 6, 8, 10, 12, 16 | 1, 2, 3, 4, 7, 8 | 84 |
+| Input sizes | Highway at 4 frame sizes | 1, 2, 4, 6, 8, 10, 12, 16 | 1, 2, 4, 7, 8 | 52 |
+
 ### 11.1 Sequential Baseline Results
 
-The multi-sequence Sequential program was compiled successfully with MSVC and executed successfully on all four selected CDnet 2014 Baseline sequences.
+| Sequence | Total frames | Background frames (20%) | Detection frames / masks | Dimensions | Algorithm time (s) | End-to-end time incl. saving (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| Highway | 1,700 | 340 | 1,360 | 320 × 240 | 0.0960 | 0.5532 |
+| Office | 2,050 | 410 | 1,640 | 360 × 240 | 0.1293 | 0.7031 |
+| Pedestrians | 1,099 | 219 | 880 | 360 × 240 | 0.0691 | 0.3476 |
+| PETS2006 | 1,200 | 240 | 960 | 720 × 576 | 0.3488 | 1.3632 |
+| **Total** | **6,049** | **1,209** | **4,840** | — | **0.6432** | **2.9671** |
 
-| Sequence | Total frames | Background frames (20%) | Detection frames / masks | Dimensions | Execution time (seconds) |
-|---|---:|---:|---:|---:|---:|
-| Highway | 1,700 | 340 | 1,360 | 320 × 240 | 6.3989 |
-| Office | 2,050 | 410 | 1,640 | 360 × 240 | 6.0703 |
-| Pedestrians | 1,099 | 219 | 880 | 360 × 240 | 3.8386 |
-| PETS2006 | 1,200 | 240 | 960 | 720 × 576 | 8.3472 |
-| **Total** | **6,049** | **1,209** | **4,840** | — | **24.6549*** |
+*Algorithm time* = background estimation + foreground detection. *End-to-end* also includes writing the masks to disk. Image loading is not timed. Totals are sums of the per-sequence medians.
 
-*The total execution time shown is the sum of the four reported per-sequence times, not a separately measured end-to-end runtime.*
-
-The program verified that the generated mask count matched the expected number of detection frames for every sequence. Beginning, middle, and end masks were visually inspected for all four sequences.
-
-**Timing note:** These first Sequential times cover foreground detection and mask saving, and exclude image loading and background calculation. The OpenMP and MPI comparisons below use the "algorithm time" (background + detection) measured in the same run.
+Writing the PNG masks takes most of the end-to-end time, so the algorithm time is the fairest measure of the parallel computation.
 
 ### 11.2 OpenMP Results
 
-**Test machine:** Intel Core i7-11800H (8 physical cores, 16 logical threads), Windows, MSYS2 g++ 16.2 `-O2 -fopenmp`, OpenCV 5.1.
-**Method:** each configuration has 1 warm-up run and 5 measured runs, and the median is reported. Each version computes its own background. The speedups below are against the Sequential version in the same run.
-
-**Algorithm speedup** (background estimation + foreground detection; excludes image loading and mask saving):
+**Algorithm speedup** (efficiency in brackets):
 
 | Threads | Highway | Office | Pedestrians | PETS2006 |
 |---:|---:|---:|---:|---:|
-| 1 | 1.02× | 1.03× | 1.02× | 1.05× |
-| 2 | 2.03× | 2.05× | 2.00× | 2.10× |
-| 4 | 3.78× | 3.87× | 3.83× | 3.89× |
-| 8 | 4.19× | 4.20× | 4.13× | 4.65× |
-| 12 | 5.85× | 5.96× | 5.54× | 4.96× |
-| 16 | 4.81× | 5.03× | 5.70× | 4.70× |
+| 1 | 1.01× (101%) | 1.01× (101%) | 1.01× (101%) | 1.05× (105%) |
+| 2 | 1.67× (84%) | 1.73× (87%) | 1.85× (93%) | 2.00× (100%) |
+| 4 | 2.42× (61%) | 2.49× (62%) | 2.95× (74%) | 3.78× (95%) |
+| 6 | 3.00× (50%) | 3.02× (50%) | 3.66× (61%) | 4.03× (67%) |
+| 8 | 2.95× (37%) | 2.97× (37%) | 3.98× (50%) | 4.57× (57%) |
+| 10 | 2.96× (30%) | 3.06× (31%) | 4.63× (46%) | 4.93× (49%) |
+| 12 | 3.13× (26%) | 3.16× (26%) | 4.23× (35%) | **5.11× (43%)** |
+| 16 | 3.09× (19%) | 3.14× (20%) | 4.10× (26%) | 4.17× (26%) |
 
-**End-to-end speedup** (including mask saving) reaches 4.4× (Highway), 4.9× (Office), 3.7× (Pedestrians), and 5.4× (PETS2006).
+**Best end-to-end speedup** (including mask saving): 2.1× (Highway), 2.1× (Office), 1.9× (Pedestrians), 4.1× (PETS2006).
 
-**Correctness:** for every sequence and thread count, the OpenMP background is bit-identical to Sequential, and all masks match pixel by pixel (0 mismatched pixels).
+**Correctness:** for every sequence and thread count, the OpenMP background is bit-identical to Sequential and all masks match pixel by pixel (0 mismatched pixels).
 
 **Observations:**
-- Scaling is near-linear up to 4 threads (94–97% efficiency).
-- Above 8 threads the speedup saturates at about 5–6×. The per-pixel work is one subtraction and one comparison, so the kernel is limited by memory bandwidth, not by computation.
-- 16 threads is slower than 12. The CPU has 8 physical cores, so beyond 8 threads, hyper-threads share a core's resources, and the OS also needs CPU time.
-- The compute times are short (about 0.01–0.35 s), so small run-to-run variation is visible. Larger input sizes are tested in Section 11.4.
+- Scaling is close to linear up to 2 threads, and up to 4 threads for the largest sequence (PETS2006, 95% efficiency).
+- The small 320×240 / 360×240 sequences level off at about 3× after 6 threads. Each frame is only ~77–86 K pixels, so the parallel region is too short to hide the thread start-up and synchronization costs.
+- PETS2006 (720×576, 5.4× more pixels per frame) scales the furthest, up to 5.1× with 12 threads.
+- The per-pixel work is one subtraction and one comparison, so the kernel is limited by memory bandwidth rather than computation. Adding threads past the point where memory is saturated does not help.
+- 16 threads is slower than 12 for every sequence. The CPU has 8 physical cores, so beyond 8 threads, hyper-threads share a core, and the OS also needs CPU time.
 
 ### 11.3 MPI Results
 
-Same machine and method (1 warm-up + 5 measured runs, median). Speedup against the Sequential version measured in the same launch.
+| Processes | Compute-only speedup (range over the 4 sequences) | Speedup including communication | End-to-end speedup |
+|---:|---:|---:|---:|
+| 1 | 1.04–1.06× | 0.91–0.93× | 0.93–0.99× |
+| 2 | 1.98–2.07× | 1.22–1.33× | 1.01–1.04× |
+| 3 | 2.88–2.97× | 1.42–1.50× | 1.01–1.07× |
+| 4 | 3.01–3.98× | 1.34–1.74× | 0.95–1.10× |
+| 7 | 4.96–5.52× | 1.17–1.92× | 0.81–1.05× |
+| 8 | 5.48–5.72× | 1.11–1.79× | 0.79–1.00× |
 
-| Processes | Compute-only speedup (range over the 4 sequences) | Speedup including communication |
-|---:|---:|---:|
-| 1 | 1.15–1.21× | 0.96–1.03× |
-| 2 | 1.96–2.22× | 0.92–1.25× |
-| 3 | 2.72–3.03× | 1.04–1.25× |
-| 4 | 3.23–3.50× | 1.01–1.26× |
-| 8 | 4.77–5.13× | 0.69–1.30× |
+P = 3 and P = 7 do not divide the image heights evenly (for example 240 rows / 7), so they test the uneven row split.
 
-**Correctness:** for every sequence and process count, the MPI background is bit-identical and all masks are pixel-identical to Sequential.
+**Correctness:** for every sequence and process count (including the uneven splits), the MPI background is bit-identical and all masks are pixel-identical to Sequential.
 
 **Observations:**
-- The computation scales well (about 5× with 8 processes).
-- Rank 0 scatters every frame and gathers every mask, so on one machine the communication costs about as much as the computation. Including communication, the speedup stays around 1×; only PETS2006 (720×576) reaches 1.3×.
+- The computation scales well: about 5.5–5.7× with 8 processes.
+- Rank 0 scatters every frame and gathers every mask, so communication costs about as much as the computation. Including communication, the best speedup is 1.5× for the small sequences (P = 3) and 1.9× for PETS2006 (P = 7).
+- With P = 1 the communication overhead makes MPI slightly slower than Sequential (0.91–0.93×).
+- End-to-end, MPI is about as fast as Sequential, because only rank 0 writes the masks.
 
 ### 11.4 Input Size Results
 
-**Test machine:** Intel Core i7-1255U (2 performance + 8 efficiency cores, 12 threads), Windows, MSYS2 g++ `-O2`, OpenCV 5, MS-MPI. Highway, first 600 frames resized to each size, 1 warm-up + 10 measured runs (median).
+Highway, first 600 frames resized to each size, 1 warm-up + 10 measured runs (median).
 
-| Frame size | Sequential (s) | Best OpenMP (s) | OpenMP speedup | MPI 8 compute-only speedup | MPI with comm. (best P) |
+| Frame size | Sequential (s) | Best OpenMP (s) | Best OpenMP speedup | MPI P=8 compute-only speedup | Best MPI speedup incl. communication |
 |---|---:|---:|---:|---:|---:|
-| 320×240 | 0.0513 | 0.0105 (8 thr) | 4.88× | 6.65× | 1.11× (P=2) |
-| 640×480 | 0.1387 | 0.0385 (8 thr) | 3.61× | 7.10× | 1.59× (P=8) |
-| 1280×720 | 0.4485 | 0.1362 (4 thr) | 3.29× | 4.01× | 1.45× (P=4) |
-| 1920×1080 | 0.9810 | 0.2779 (8 thr) | 3.53× | 6.46× | 1.38× (P=4) |
+| 320×240 | 0.0334 | 0.0064 (12 thr) | 5.19× | 5.54× | 1.46× (P=4) |
+| 640×480 | 0.1329 | 0.0228 (12 thr) | 5.83× | 5.70× | 1.86× (P=7) |
+| 1280×720 | 0.3766 | 0.0706 (6 thr) | 5.34× | 5.02× | 1.31× (P=7) |
+| 1920×1080 | 0.8615 | 0.1477 (8 thr) | 5.83× | 4.91× | 1.53× (P=4) |
 
-All 44 configurations produced pixel-identical masks. Larger frames amortize fixed overheads better, especially for MPI. On this laptop, OpenMP stops improving after 6–8 threads because only 2 cores are high-performance cores.
+All 52 configurations (32 OpenMP, 20 MPI) produced pixel-identical masks.
 
-### 11.5 Output Locations
+**Observations:**
+- The Sequential time grows linearly with the number of pixels (0.08 MP → 2.07 MP: 27× more pixels, 26× more time).
+- OpenMP reaches 5.2–5.8× at every size. With larger frames, the best result needs fewer threads (6–8), because the memory bandwidth is used up earlier.
+- MPI compute scales up to 7 processes (6.3× at 640×480). At P = 8, rank 0 does its own share of the work and also all the communication, so it becomes the bottleneck.
+- Including communication, MPI stays at 1.3–1.9×, because every frame and every mask goes through rank 0. On one machine, OpenMP's shared memory avoids this copying, so OpenMP is the better choice here. MPI would pay off on several machines, where each node could read its own part of the data.
+
+### 11.5 Dynamic Background Results
+
+The same tests were run on all six CDnet 2014 **Dynamic Background** sequences (moving water, trees and fountains), with 1 warm-up + 5 measured runs (median). These sequences are longer and partly larger than the Baseline ones, so they test the implementations on more varied inputs.
+
+| Sequence | Total frames | Background frames (20%) | Masks | Dimensions | Sequential algorithm time (s) |
+|---|---:|---:|---:|---:|---:|
+| Boats | 7,999 | 1,599 | 6,400 | 320 × 240 | 0.4598 |
+| Canoe | 1,189 | 237 | 952 | 320 × 240 | 0.0668 |
+| Fall | 4,000 | 800 | 3,200 | 720 × 480 | 0.9570 |
+| Fountain01 | 1,184 | 236 | 948 | 432 × 288 | 0.1073 |
+| Fountain02 | 1,499 | 299 | 1,200 | 432 × 288 | 0.1352 |
+| Overpass | 3,000 | 600 | 2,400 | 320 × 240 | 0.1665 |
+| **Total** | **18,871** | **3,771** | **15,100** | — | **1.8926** |
+
+**OpenMP algorithm speedup:**
+
+| Threads | Boats | Canoe | Fall | Fountain01 | Fountain02 | Overpass |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1.01× | 1.03× | 1.03× | 1.04× | 1.03× | 1.00× |
+| 2 | 1.50× | 1.94× | 1.94× | 1.98× | 1.98× | 1.63× |
+| 4 | 2.16× | 3.17× | 3.17× | 3.06× | 3.35× | 2.32× |
+| 6 | 2.28× | 3.75× | 3.56× | 3.56× | 3.72× | 2.85× |
+| 8 | 2.37× | 4.04× | 4.33× | 4.30× | **4.34×** | 2.59× |
+| 10 | 2.37× | **4.65×** | **4.35×** | **4.40×** | 4.19× | 2.69× |
+| 12 | 2.41× | 4.35× | 4.28× | 4.21× | 3.64× | 2.71× |
+| 16 | **2.66×** | 4.21× | 4.28× | 4.33× | 4.01× | **2.85×** |
+
+**MPI speedup** (best process count in brackets):
+
+| Sequence | Compute-only speedup | Speedup incl. communication |
+|---|---:|---:|
+| Boats | 5.29× (P=8) | 1.29× (P=4) |
+| Canoe | 5.68× (P=7) | 1.51× (P=3) |
+| Fall | 5.01× (P=8) | 1.13× (P=2) |
+| Fountain01 | 5.92× (P=7) | 1.76× (P=4) |
+| Fountain02 | 5.65× (P=8) | 1.71× (P=4) |
+| Overpass | 5.42× (P=8) | 1.39× (P=3) |
+
+**Correctness:** all 84 configurations (48 OpenMP, 36 MPI) produced a bit-identical background and pixel-identical masks (0 mismatched pixels).
+
+**Observations:**
+- The parallel behaviour matches the Baseline results: OpenMP reaches 4.3–4.7× on the medium sequences, and MPI computation scales to 5–6×.
+- Boats (8,000 frames) and Overpass (3,000 frames) at 320×240 level off below 3× with OpenMP, like Highway and Office. Small frames give each thread little work per parallel region, and the kernel is limited by memory bandwidth.
+- Fall has the largest frames (720×480), so it sends the most data per frame. Including communication, MPI is no faster than Sequential from P = 3 upwards (0.83–0.99×).
+- Detection quality is poor on these scenes (Section 11.6), but this does not affect the parallel results: all three versions produce the same masks.
+
+### 11.6 Detection Quality
+
+`scripts/accuracy_check.py` compares the Sequential masks with the CDnet groundtruth on every 25th frame inside each sequence's temporal ROI (`temporalROI.txt`). Pixels marked as shadow or unknown in the groundtruth are ignored. The parallel masks are pixel-identical, so they have exactly the same quality.
+
+| Category | Sequence | Precision | Recall | F1 |
+|---|---|---:|---:|---:|
+| Baseline | Highway | 0.77 | 0.80 | 0.78 |
+| Baseline | Office | 0.87 | 0.92 | 0.89 |
+| Baseline | Pedestrians | 0.79 | 0.90 | 0.84 |
+| Baseline | PETS2006 | 0.65 | 0.76 | 0.70 |
+| Dynamic Background | Boats | 0.04 | 0.76 | 0.08 |
+| Dynamic Background | Canoe | 0.17 | 0.86 | 0.28 |
+| Dynamic Background | Fall | 0.06 | 0.79 | 0.11 |
+| Dynamic Background | Fountain01 | 0.01 | 0.59 | 0.02 |
+| Dynamic Background | Fountain02 | 0.06 | 0.73 | 0.11 |
+| Dynamic Background | Overpass | 0.16 | 0.78 | 0.27 |
+
+On the Baseline sequences the mean background works well (F1 0.70–0.89). On the Dynamic Background sequences, recall stays high (the moving objects are found), but precision drops to 0.01–0.17: moving water, leaves and fountains differ from the mean by more than `TH`, so they are marked as foreground. This is a limit of the single-mean background model, as the project description says (it works only for small motion changes), not of the parallel implementations. A per-pixel model such as a Gaussian mixture would be needed for these scenes.
+
+### 11.7 Output Locations
 
 ```text
-output/
-├── sequential/<sequence>/                 # Sequential masks
-├── openmp_scaling/<sequence>/threads_<n>/ # OpenMP masks
-└── mpi/<sequence>/procs_<P>/              # MPI masks
+output/                                    # generated, not in git
+├── sequential/<sequence>/                 # Sequential masks (Baseline)
+├── openmp_scaling/<sequence>/threads_<n>/ # OpenMP masks (Baseline)
+├── mpi/<sequence>/procs_<P>/              # MPI masks (Baseline)
+├── dynamic-run/                           # Dynamic Background run (masks + CSVs)
+└── size-tests/                            # input-size tests (resized frames, runs, logs)
 
-results/
-├── openmp_thread_scaling_and_performance_analysis.csv
-├── sequential_openmp_pixel_comparison.csv
-├── mpi_process_scaling_and_performance_analysis.csv
-└── sequential_mpi_pixel_comparison.csv
+results/                                   # in git
+├── baseline/                              # Baseline CSVs (4 sequences)
+├── dynamic_background/                    # Dynamic Background CSVs (6 sequences)
+├── input_size_tests/                      # input-size CSVs (per size + merged)
+└── graphs/                                # made by scripts/plot_results.py
 ```
 
 ---
 
-## 12. Project Status
+## 12. Conclusion
 
-The Sequential, OpenMP and MPI implementations are complete, verified, and benchmarked on the four Baseline sequences and on four input sizes. The final report contains the full results, graphs and conclusion.
+- All three versions (Sequential, OpenMP, MPI) produce identical results on 10 CDnet sequences and 4 frame sizes, for every thread and process count tested (192 configurations).
+- **OpenMP** is the best choice on one machine: 3–5.8× faster than Sequential, with no data copying. Its speedup is limited by memory bandwidth and by the 8 physical cores.
+- **MPI** computation scales as well as OpenMP (5–6× with 7–8 processes), but sending every frame and mask through rank 0 limits the real speedup to 1.1–1.9×. MPI would only pay off on several machines.
+- Larger frames give the parallel versions more work per step, so they scale better. Very small frames level off early.
+- The mean-background model works well on the Baseline scenes (F1 0.70–0.89) but not on dynamic backgrounds (F1 ≤ 0.28). That is a limit of the method, not of the parallelization.

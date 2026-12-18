@@ -16,20 +16,21 @@
 #
 # Run in the same PowerShell window where main.exe already works
 # (OpenCV / MSYS2 / MS-MPI folders on PATH), for example:
-#   powershell -ExecutionPolicy Bypass -File .\run_size_tests.ps1 -Step resize
-#   powershell -ExecutionPolicy Bypass -File .\run_size_tests.ps1 -Step openmp
-#   powershell -ExecutionPolicy Bypass -File .\run_size_tests.ps1 -Step mpi
-#   powershell -ExecutionPolicy Bypass -File .\run_size_tests.ps1 -Step summary
+#   powershell -ExecutionPolicy Bypass -File .\scripts\run_size_tests.ps1 -Step resize
+#   powershell -ExecutionPolicy Bypass -File .\scripts\run_size_tests.ps1 -Step openmp
+#   powershell -ExecutionPolicy Bypass -File .\scripts\run_size_tests.ps1 -Step mpi
+#   powershell -ExecutionPolicy Bypass -File .\scripts\run_size_tests.ps1 -Step summary
 
 param(
     [ValidateSet("resize", "openmp", "mpi", "summary", "all")]
     [string]$Step = "all",
 
     # Folder that holds the ORIGINAL CDnet sequences (<seq>\input\*.jpg). Only read.
-    [string]$DatasetRoot = "D:\HPC-Parallel-Background-Subtraction\datasets\baseline",
+    # Default: <project>\datasets\baseline
+    [string]$DatasetRoot = "",
 
-    # The project folder.
-    [string]$ProjectDir = "D:\HPC-Parallel-Background-Subtraction",
+    # The project folder. Default: the parent of this script's folder.
+    [string]$ProjectDir = "",
 
     # Everything this script creates goes here.
     # Default: <project>\output\size-tests
@@ -42,14 +43,14 @@ param(
     [string[]]$Sequences = @("highway"),
 
     # "native" = original resolution (same frame count as the others).
-    [string[]]$Sizes = @("native", "320x240", "640x480", "1280x720", "1920x1080"),
+    [string[]]$Sizes = @("320x240", "640x480", "1280x720", "1920x1080"),
 
     # Frames taken from the start of each sequence (same for every size).
-    [int]$MaxFrames = 300,
+    [int]$MaxFrames = 600,
 
-    [string[]]$Threads   = @(1, 2, 4, 8, 12, 16),
-    [string[]]$Processes = @(1, 2, 4, 8),
-    [int]$Reps = 3
+    [string[]]$Threads   = @(1, 2, 4, 6, 8, 10, 12, 16),
+    [string[]]$Processes = @(1, 2, 4, 7, 8),
+    [int]$Reps = 10
 )
 
 $ErrorActionPreference = "Stop"
@@ -62,6 +63,8 @@ $Sizes     = Split-List $Sizes
 $Threads   = @(Split-List $Threads   | ForEach-Object { [int]$_ })
 $Processes = @(Split-List $Processes | ForEach-Object { [int]$_ })
 
+if ($ProjectDir -eq "")  { $ProjectDir  = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path }
+if ($DatasetRoot -eq "") { $DatasetRoot = Join-Path $ProjectDir "datasets\baseline" }
 if ($TestRoot -eq "") { $TestRoot = Join-Path $ProjectDir "output\size-tests" }
 if ($MainExe  -eq "") { $MainExe  = Join-Path $TestRoot "bin\main.exe" }
 if ($MpiExe   -eq "") { $MpiExe   = Join-Path $TestRoot "bin\main_mpi.exe" }
