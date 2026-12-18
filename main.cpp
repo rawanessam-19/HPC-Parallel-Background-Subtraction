@@ -415,6 +415,11 @@ int main(int argc, char* argv[])
                 if (static_cast<int>(sequentialMasks.size()) != expectedMasks)
                     throw std::runtime_error("Sequential mask count is incorrect.");
 
+                // Save the estimated background B as an image (not timed), so the
+                // report can show input frame, background and mask side by side.
+                saveImage(backgroundToImage(sequentialBackground, width, height),
+                          sequentialRoot + "/" + sequence + "_background.png");
+
                 // ------------------------------------
                 // OpenMP: own background + detection
                 // ------------------------------------

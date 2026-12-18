@@ -173,13 +173,15 @@ HPC-Parallel-Background-Subtraction/
 │   ├── run_mpi_scaling.ps1    # sweep main_mpi.exe over process counts
 │   ├── run_size_tests.ps1     # input-size tests (resize + OpenMP + MPI)
 │   ├── plot_results.py        # makes the graphs in results/graphs/
-│   └── accuracy_check.py      # precision / recall / F1 against the groundtruth
+│   ├── accuracy_check.py      # precision / recall / F1 against the groundtruth
+│   └── make_screenshots.py    # input / background / mask figures for the report
 │
 ├── results/                   # timing and pixel-comparison CSV files
 │   ├── baseline/
 │   ├── dynamic_background/
 │   ├── input_size_tests/
-│   └── graphs/
+│   ├── graphs/
+│   └── screenshots/
 ├── output/                    # generated masks (not in git)
 │
 ├── main.cpp                   # Sequential vs OpenMP experiments
@@ -197,10 +199,11 @@ The Sequential, OpenMP and MPI implementations are complete for all four selecte
 Before building the project, install:
 
 - Windows 10 or 11.
-- Visual Studio Build Tools with the MSVC C++ compiler.
+- A C++17 compiler with OpenMP: Visual Studio Build Tools (MSVC), or MSYS2 g++ (UCRT64), which was used for the results in Section 11.
 - OpenCV 5.x (64-bit), or a compatible OpenCV build.
 - MS-MPI SDK and runtime for the MPI implementation.
 - Visual Studio Code (optional).
+- Python 3 with `opencv-python`, `numpy` and `matplotlib` (only for the scripts in `scripts/`).
 
 **Note:** Use an x64 compiler and matching x64 OpenCV libraries.
 
@@ -617,11 +620,28 @@ The same tests were run on all six CDnet 2014 **Dynamic Background** sequences (
 
 On the Baseline sequences the mean background works well (F1 0.70–0.89). On the Dynamic Background sequences, recall stays high (the moving objects are found), but precision drops to 0.01–0.17: moving water, leaves and fountains differ from the mean by more than `TH`, so they are marked as foreground. This is a limit of the single-mean background model, as the project description says (it works only for small motion changes), not of the parallel implementations. A per-pixel model such as a Gaussian mixture would be needed for these scenes.
 
-### 11.7 Output Locations
+### 11.7 Input and Output Screenshots
+
+Each figure shows an input frame, the estimated mean background `B` (first 20% of the frames) and the foreground mask `|B - X| > TH` with `TH = 30`. They are made by `scripts/make_screenshots.py`, which uses the same arithmetic as the C++ code (float mean, frames added in order). With `--mask-dir output/sequential/<sequence>` it uses the masks written by `main.exe` instead and reports how many pixels differ.
+
+**Highway** (frame 900, M = 340):
+
+![Highway input, background and mask](results/screenshots/highway_panel.png)
+
+**Pedestrians** (frame 600, M = 219):
+
+![Pedestrians input, background and mask](results/screenshots/pedestrians_panel.png)
+
+The moving cars and the walking person are white in the mask, and the static road, grass and railings are removed. On Highway the waving tree leaves at the top also pass the threshold, which is the small-motion limit of the mean-background method described in Section 11.6.
+
+`main.exe` also saves the background it estimated for each sequence as `output/sequential/<sequence>_background.png`.
+
+### 11.8 Output Locations
 
 ```text
 output/                                    # generated, not in git
 ├── sequential/<sequence>/                 # Sequential masks (Baseline)
+├── sequential/<sequence>_background.png   # estimated mean background
 ├── openmp_scaling/<sequence>/threads_<n>/ # OpenMP masks (Baseline)
 ├── mpi/<sequence>/procs_<P>/              # MPI masks (Baseline)
 ├── dynamic-run/                           # Dynamic Background run (masks + CSVs)
@@ -631,7 +651,8 @@ results/                                   # in git
 ├── baseline/                              # Baseline CSVs (4 sequences)
 ├── dynamic_background/                    # Dynamic Background CSVs (6 sequences)
 ├── input_size_tests/                      # input-size CSVs (per size + merged)
-└── graphs/                                # made by scripts/plot_results.py
+├── graphs/                                # made by scripts/plot_results.py
+└── screenshots/                           # input / background / mask figures
 ```
 
 ---
