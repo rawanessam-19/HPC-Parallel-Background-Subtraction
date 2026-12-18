@@ -174,6 +174,7 @@ HPC-Parallel-Background-Subtraction/
 │   ├── run_size_tests.ps1     # input-size tests (resize + OpenMP + MPI)
 │   ├── plot_results.py        # makes the graphs in results/graphs/
 │   ├── accuracy_check.py      # precision / recall / F1 against the groundtruth
+│   ├── accuracy_evaluation.py # full accuracy evaluation (P, R, F1, IoU, PWC) + threshold sweep
 │   └── make_screenshots.py    # input / background / mask figures for the report
 │
 ├── results/                   # timing and pixel-comparison CSV files
@@ -181,7 +182,8 @@ HPC-Parallel-Background-Subtraction/
 │   ├── dynamic_background/
 │   ├── input_size_tests/
 │   ├── graphs/
-│   └── screenshots/
+│   ├── screenshots/
+│   └── accuracy/
 ├── output/                    # generated masks (not in git)
 │
 ├── main.cpp                   # Sequential vs OpenMP experiments
@@ -636,7 +638,40 @@ The moving cars and the walking person are white in the mask, and the static roa
 
 `main.exe` also saves the background it estimated for each sequence as `output/sequential/<sequence>_background.png`.
 
-### 11.8 Output Locations
+### 11.8 Accuracy Evaluation
+
+`scripts/accuracy_evaluation.py` scores the masks against the CDnet groundtruth on **every** detection frame inside each sequence's temporal ROI (not a sample), and adds IoU, Specificity and PWC (percentage of wrong classifications, the CDnet ranking measure) to Precision, Recall and F1. It builds the background and masks with the same arithmetic as the C++ code, and with `--mask-root output/sequential` it scores the masks written by `main.exe` instead. Groundtruth pixels marked as shadow, unknown or outside the ROI are ignored. The Sequential, OpenMP and MPI masks are pixel-identical, so the scores are the same for all three versions.
+
+```powershell
+python scripts/accuracy_evaluation.py --dataset datasets/baseline --sequences highway,pedestrians
+```
+
+**Scores at the threshold used by the programs (`TH = 30`, `M` = first 20% of the frames):**
+
+| Sequence | Scored frames | Precision | Recall | F1 | IoU | Specificity | PWC (%) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Highway | 1,231 | 0.778 | 0.796 | 0.787 | 0.649 | 0.986 | 2.57 |
+| Pedestrians | 800 | 0.793 | 0.898 | 0.842 | 0.727 | 0.998 | 0.33 |
+
+These agree with the sampled F1 in Section 11.6 (0.78 and 0.84).
+
+**Choosing the threshold.** The spec leaves `TH` to be tuned on the visual results, so the script also scores a range of thresholds (`results/accuracy/threshold_sweep.csv`):
+
+![F1 against threshold](results/accuracy/f1_vs_threshold.png)
+
+| TH | Highway P / R / F1 | Pedestrians P / R / F1 |
+|---:|---|---|
+| 10 | 0.16 / 0.93 / 0.28 | 0.14 / 0.96 / 0.25 |
+| 20 | 0.50 / 0.87 / 0.63 | 0.44 / 0.93 / 0.60 |
+| **30** | **0.78 / 0.80 / 0.79** | **0.79 / 0.90 / 0.84** |
+| 40 | 0.90 / 0.72 / 0.80 | 0.94 / 0.86 / 0.90 |
+| 60 | 0.97 / 0.57 / 0.72 | 0.99 / 0.79 / 0.88 |
+
+A low threshold finds almost every moving pixel (high recall) but also marks noise and small background changes (low precision). A high threshold removes the noise but misses parts of objects whose intensity is close to the background. F1 peaks at `TH = 35` for Highway (0.80) and `TH = 40` for Pedestrians (0.90). `TH = 30` is within 0.02 F1 of the best on Highway and keeps a higher recall, so it is a good single value for all sequences; it can be changed with `--threshold`.
+
+Outputs: `results/accuracy/accuracy_summary.csv`, `results/accuracy/threshold_sweep.csv`, `results/accuracy/f1_vs_threshold.png`.
+
+### 11.9 Output Locations
 
 ```text
 output/                                    # generated, not in git
@@ -652,7 +687,8 @@ results/                                   # in git
 ├── dynamic_background/                    # Dynamic Background CSVs (6 sequences)
 ├── input_size_tests/                      # input-size CSVs (per size + merged)
 ├── graphs/                                # made by scripts/plot_results.py
-└── screenshots/                           # input / background / mask figures
+├── screenshots/                           # input / background / mask figures
+└── accuracy/                              # accuracy scores and threshold sweep
 ```
 
 ---
@@ -663,4 +699,4 @@ results/                                   # in git
 - **OpenMP** is the best choice on one machine: 3–5.8× faster than Sequential, with no data copying. Its speedup is limited by memory bandwidth and by the 8 physical cores.
 - **MPI** computation scales as well as OpenMP (5–6× with 7–8 processes), but sending every frame and mask through rank 0 limits the real speedup to 1.1–1.9×. MPI would only pay off on several machines.
 - Larger frames give the parallel versions more work per step, so they scale better. Very small frames level off early.
-- The mean-background model works well on the Baseline scenes (F1 0.70–0.89) but not on dynamic backgrounds (F1 ≤ 0.28). That is a limit of the method, not of the parallelization.
+- The mean-background model works well on the Baseline scenes (F1 0.70–0.89; IoU 0.65 on Highway and 0.73 on Pedestrians over every scored frame) but not on dynamic backgrounds (F1 ≤ 0.28). That is a limit of the method, not of the parallelization.
