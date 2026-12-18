@@ -130,7 +130,6 @@ The first 20% of each sequence's frames (`--ratio 0.20`) are used to calculate i
 |---|---|
 | C++ | Programming language |
 | MSYS2 g++ (UCRT64) or MSVC | C++17 compiler |
-| CMake | Build system (optional, see `CMakeLists.txt`) |
 | OpenCV | Image reading and writing |
 | OpenMP | Shared-memory parallelism |
 | MS-MPI | Distributed-memory parallelism (MPI) |
@@ -187,7 +186,6 @@ HPC-Parallel-Background-Subtraction/
 │
 ├── main.cpp                   # Sequential vs OpenMP experiments
 ├── main_mpi.cpp               # Sequential vs MPI experiments
-├── CMakeLists.txt
 └── README.md
 ```
 
@@ -233,15 +231,12 @@ The `OPENCV_DIR` directory should contain the OpenCV `build` folder.
 4. Repeats steps 2–3 with OpenMP for every requested thread count (1 warm-up + N measured runs, median reported).
 5. Verifies that the OpenMP background is bit-identical and every mask is pixel-identical to the Sequential output, and writes the timing and comparison CSV files.
 
-**Build with CMake (any compiler):**
+**Build:** each program is compiled with one command, run from the project root:
 
-```powershell
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-.\build\main.exe --help
-```
-
-This builds `main.exe`, and `main_mpi.exe` when MPI is found. The manual commands below do the same.
+| Program | MSVC | MSYS2 g++ |
+|---|---|---|
+| `main.exe` (Sequential and OpenMP) | Section 8.4 | Section 8.5 |
+| `main_mpi.exe` (Sequential and MPI) | Section 9.4 | Section 9.4 |
 
 OpenCV is restricted to image input/output in `src/common/ImageIO.cpp`. The image calculations use standard C++ data structures and operations.
 
