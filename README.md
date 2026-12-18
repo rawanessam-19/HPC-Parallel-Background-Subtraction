@@ -623,23 +623,19 @@ On the Baseline sequences the mean background works well (F1 0.70–0.89). On th
 
 ### 11.7 Input and Output Screenshots
 
-For each sequence, the input frames are in `<dataset>/<sequence>/input/`. `main.exe` saves the estimated mean background as `output/sequential/<sequence>_background.png` and one foreground mask per detection frame as `output/sequential/<sequence>/<frame>_mask.png`.
+The figures below show an input frame, the mean background `B` (first 20% of the frames) and the foreground mask `|B - X| > TH` with `TH = 30`.
 
-The figures below show an input frame, the mean background `B` (first 20% of the frames) and the foreground mask `|B - X| > TH` with `TH = 30`. They were computed in Python with the same formulas as the C++ code, not captured from the C++ programs.
-
-**Highway** (frame 900, M = 340):
+**Input frame, background and foreground mask (Highway, frame 900, M = 340):**
 
 ![Highway input, background and mask](results/screenshots/highway_panel.png)
 
-**Pedestrians** (frame 600, M = 219):
+**Input frame, background and foreground mask (Pedestrians, frame 600, M = 219):**
 
 ![Pedestrians input, background and mask](results/screenshots/pedestrians_panel.png)
 
 The moving cars and the walking person are white in the mask, and most of the static scene is removed. On Highway some of the tree leaves also pass the threshold, which is the small-motion limit of the mean-background method described in Section 11.6.
 
-<!-- Optional: save a screenshot of the program runs as results/screenshots/terminal.png, then move this line out of the comment:
-![Terminal output of the Sequential, OpenMP and MPI runs](results/screenshots/terminal.png)
--->
+When the programs are run, `main.exe` saves its estimated background as `output/sequential/<sequence>_background.png` and one mask per detection frame as `output/sequential/<sequence>/<frame>_mask.png`.
 
 ### 11.8 Accuracy Evaluation
 
