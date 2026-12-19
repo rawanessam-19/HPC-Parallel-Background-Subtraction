@@ -33,7 +33,6 @@ std::vector<std::string> listMaskFiles(const std::string& folder)
     return files;
 }
 
-
 MaskComparison compareMaskFolders(
     const std::string& referenceFolder,
     const std::string& testFolder)
@@ -57,7 +56,6 @@ MaskComparison compareMaskFolders(
             continue;
         }
 
-        // Image decoding stays in ImageIO; the comparison itself is manual.
         const GrayImage a = loadImage(reference[i]);
         const GrayImage b = loadImage(test[i]);
 
@@ -79,7 +77,6 @@ MaskComparison compareMaskFolders(
 
     return result;
 }
-
 
 bool backgroundsIdentical(
     const std::vector<float>& a,

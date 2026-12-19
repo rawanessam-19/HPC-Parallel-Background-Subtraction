@@ -1,17 +1,3 @@
-"""Detection-quality check against the CDnet groundtruth.
-
-Compares the Sequential masks with the groundtruth on every Nth frame inside
-each sequence's temporal ROI (temporalROI.txt) and prints Precision, Recall
-and F1. Groundtruth pixels that are not 0 or 255 (shadow / unknown / outside
-ROI) are ignored. Groundtruth is only used here, never by the algorithm.
-
-Run from the project root, after main.exe has written the masks:
-    python scripts/accuracy_check.py <dataset_root> <mask_root> [step]
-For example:
-    python scripts/accuracy_check.py datasets/baseline output/sequential 25
-    python scripts/accuracy_check.py datasets/dynamicBackground output/dynamic-run/output/sequential 25
-Needs: numpy, pillow
-"""
 import glob
 import os
 import re

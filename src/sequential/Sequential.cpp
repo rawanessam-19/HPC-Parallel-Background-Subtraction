@@ -48,7 +48,6 @@ ExecutionTimes runSequentialBackgroundSubtraction(
 
         for (size_t pixelIndex = 0; pixelIndex < pixelCount; ++pixelIndex)
         {
-            // B(p) stays a float, so |I - B| > TH uses the exact mean.
             const float difference = std::fabs(
                 static_cast<float>(currentFrame.pixels[pixelIndex]) -
                 background[pixelIndex]);

@@ -22,7 +22,6 @@ namespace
         return rank;
     }
 
-    // Root-only check that the frames match the partition.
     void validateRootFrames(
         const std::vector<GrayImage>& frames,
         int frameCount,
@@ -49,18 +48,11 @@ namespace
     }
 }
 
-
-// =====================================================
-// ROW PARTITION (handles uneven splits)
-// Example: 240 rows over 7 processes -> 240 = 7*34 + 2,
-// so ranks 0-1 get 35 rows and ranks 2-6 get 34 rows.
-// =====================================================
 RowPartition makeRowPartition(int width, int height, MPI_Comm comm)
 {
     if (width <= 0 || height <= 0)
         throw std::runtime_error("Invalid image dimensions.");
 
-    // MPI counts are int, so the whole image must fit in an int.
     if (static_cast<long long>(width) * height >
         std::numeric_limits<int>::max())
     {
@@ -104,14 +96,6 @@ RowPartition makeRowPartition(int width, int height, MPI_Comm comm)
     return partition;
 }
 
-
-// =====================================================
-// DISTRIBUTED BACKGROUND ESTIMATION
-// Each rank receives only its rows of each of the first M
-// frames and accumulates them in frame order 0..M-1, the same
-// order as the Sequential version, so the result is bit-identical.
-// The background stays distributed: each rank keeps its slice.
-// =====================================================
 std::vector<float> calculateMeanBackgroundMPI(
     const std::vector<GrayImage>& frames,
     int M,
@@ -167,7 +151,6 @@ std::vector<float> calculateMeanBackgroundMPI(
         times.computationSeconds += MPI_Wtime() - computeStart;
     }
 
-    // Mean.
     const double divideStart = MPI_Wtime();
     const float divisor = static_cast<float>(M);
 
@@ -179,7 +162,6 @@ std::vector<float> calculateMeanBackgroundMPI(
 
     return localBackground;
 }
-
 
 std::vector<float> gatherBackgroundMPI(
     const std::vector<float>& localBackground,
@@ -213,13 +195,6 @@ std::vector<float> gatherBackgroundMPI(
     return fullBackground;
 }
 
-
-// =====================================================
-// DISTRIBUTED FOREGROUND DETECTION
-// Per frame: Scatterv rows -> local |I - B| > TH -> Gatherv mask
-// rows to the root -> root saves the full mask.
-// Arithmetic is identical to Sequential.cpp, so masks match exactly.
-// =====================================================
 MPIRankTimes runMPIBackgroundSubtraction(
     const std::vector<GrayImage>& frames,
     const std::vector<float>& localBackground,
@@ -273,7 +248,6 @@ MPIRankTimes runMPIBackgroundSubtraction(
             ? &frames[static_cast<std::size_t>(frameIndex)]
             : nullptr;
 
-        // 1. Distribute this frame's rows.
         const double scatterStart = MPI_Wtime();
 
         MPI_Scatterv(
@@ -290,7 +264,6 @@ MPIRankTimes runMPIBackgroundSubtraction(
         const double computeStart = MPI_Wtime();
         times.communicationSeconds += computeStart - scatterStart;
 
-        // 2. Local difference + threshold.
         for (int i = 0; i < localPixels; ++i)
         {
             const std::size_t pi = static_cast<std::size_t>(i);
@@ -304,7 +277,6 @@ MPIRankTimes runMPIBackgroundSubtraction(
         const double gatherStart = MPI_Wtime();
         times.computationSeconds += gatherStart - computeStart;
 
-        // 3. Rebuild the complete mask on the root.
         MPI_Gatherv(
             localMask.data(),
             localPixels,
@@ -319,7 +291,6 @@ MPIRankTimes runMPIBackgroundSubtraction(
         const double gatherEnd = MPI_Wtime();
         times.communicationSeconds += gatherEnd - gatherStart;
 
-        // 4. Root saves the mask.
         if (isRoot)
         {
             const std::string outputFilename =

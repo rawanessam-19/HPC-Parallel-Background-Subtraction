@@ -11,14 +11,10 @@
 
 namespace fs = std::filesystem;
 
-
-// Load one image using OpenCV and transfer its pixels
-// into standard C++ storage.
 GrayImage loadImage(
     const std::string& filePath
 )
 {
-    // OpenCV operation: read image.
     cv::Mat mat = cv::imread(
         filePath,
         cv::IMREAD_GRAYSCALE
@@ -42,7 +38,6 @@ GrayImage loadImage(
 
     image.pixels.resize(pixelCount);
 
-    // Copy pixels into standard C++ storage.
     for (int y = 0; y < image.height; ++y)
     {
         const unsigned char* row =
@@ -60,8 +55,6 @@ GrayImage loadImage(
     return image;
 }
 
-
-// Load all images of a folder (sorted by filename).
 std::vector<GrayImage> loadImages(
     const std::string& folderPath
 )
@@ -76,7 +69,6 @@ std::vector<GrayImage> loadImages(
 
     std::vector<fs::path> files;
 
-    // Collect supported image files.
     for (const auto& entry : fs::directory_iterator(folderPath))
     {
         if (!entry.is_regular_file())
@@ -103,7 +95,6 @@ std::vector<GrayImage> loadImages(
         }
     }
 
-    // Sort filenames.
     std::sort(files.begin(), files.end());
 
     if (files.empty())
@@ -142,8 +133,6 @@ std::vector<GrayImage> loadImages(
     return images;
 }
 
-
-// Save an image using OpenCV.
 void saveImage(
     const GrayImage& image,
     const std::string& filePath
@@ -161,7 +150,6 @@ void saveImage(
         );
     }
 
-    // Create the output directory.
     const fs::path outputPath(filePath);
 
     if (!outputPath.parent_path().empty())
@@ -169,14 +157,12 @@ void saveImage(
         fs::create_directories(outputPath.parent_path());
     }
 
-    // OpenCV operation: prepare image for saving.
     cv::Mat mat(
         image.height,
         image.width,
         CV_8UC1
     );
 
-    // Copy standard C++ pixels into the OpenCV image buffer.
     for (int y = 0; y < image.height; ++y)
     {
         unsigned char* row =
@@ -191,7 +177,6 @@ void saveImage(
         }
     }
 
-    // OpenCV operation: save image.
     if (!cv::imwrite(filePath, mat))
     {
         throw std::runtime_error(

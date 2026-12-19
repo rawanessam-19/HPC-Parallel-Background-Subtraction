@@ -28,7 +28,6 @@ std::vector<float> calculateMeanBackground(
 
     std::vector<float> background(pixelCount, 0.0f);
 
-    // Accumulate pixels from the first M frames.
     for (int frameIndex = 0; frameIndex < M; frameIndex++)
     {
         const GrayImage& frame = frames[frameIndex];
@@ -49,7 +48,6 @@ std::vector<float> calculateMeanBackground(
         }
     }
 
-    // Calculate the mean background.
     for (size_t pixelIndex = 0;
          pixelIndex < pixelCount;
          pixelIndex++)

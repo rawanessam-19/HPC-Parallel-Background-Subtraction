@@ -1,11 +1,3 @@
-// Sequential vs MPI experiment runner.
-//
-// Launch with:   mpiexec -n <P> main_mpi.exe [options]
-//
-// The process count is chosen by mpiexec, so one launch measures one P.
-// Results are APPENDED to the CSV files, so a sweep over P is a loop of
-// launches (see scripts/run_mpi_scaling.ps1).
-
 #include "ImageIO.h"
 #include "Preprocessing.h"
 #include "BackgroundSubtraction.h"
@@ -33,9 +25,6 @@ namespace
 {
 constexpr int ROOT = 0;
 
-// =====================================================
-// Run configuration (all overridable from the command line)
-// =====================================================
 struct Config
 {
     std::string datasetRoot = "datasets/baseline";
@@ -73,8 +62,6 @@ std::vector<std::string> splitCsv(const std::string& text)
     return items;
 }
 
-// Every rank parses the same argv, so every rank reaches the same decision.
-// Returns false if the program should exit (help or bad arguments).
 bool parseArgs(int argc, char* argv[], bool isRoot, Config& cfg)
 {
     try
@@ -131,9 +118,6 @@ bool parseArgs(int argc, char* argv[], bool isRoot, Config& cfg)
     }
 }
 
-// =====================================================
-// Timing helpers
-// =====================================================
 double median(std::vector<double> values)
 {
     if (values.empty())
@@ -159,7 +143,6 @@ double secondsSince(Clock::time_point start)
     return std::chrono::duration<double>(Clock::now() - start).count();
 }
 
-// Slowest rank's value, delivered to the root (local value elsewhere).
 double maxOverRanks(double value, MPI_Comm comm)
 {
     double result = value;
@@ -167,36 +150,30 @@ double maxOverRanks(double value, MPI_Comm comm)
     return result;
 }
 
-// Sequential timings (same definitions as main.cpp).
 struct SequentialTimes
 {
     double background = 0.0;
     double compute = 0.0;
     double saving = 0.0;
-    double total = 0.0;   // detection + saving
+    double total = 0.0;
 
     double algorithm() const { return background + compute; }
     double endToEnd() const { return background + total; }
 };
 
-// MPI timings, as seen by the root after the per-rank values are reduced.
 struct MPITimes
 {
-    double backgroundWall = 0.0;      // whole background stage, incl. scatter
-    double backgroundCompute = 0.0;   // max over ranks, pixel work only
-    double backgroundComm = 0.0;      // root time in Scatterv
-    double compute = 0.0;             // detection: max over ranks, pixel work only
-    double comm = 0.0;                // detection: root time inside Scatterv/Gatherv
-                                      // (data transfer + waiting for other ranks)
-    double saving = 0.0;              // root writing masks
-    double total = 0.0;               // detection + communication + saving (wall)
-    double detectionWall = 0.0;       // detection + communication, excl. saving (wall)
+    double backgroundWall = 0.0;
+    double backgroundCompute = 0.0;
+    double backgroundComm = 0.0;
+    double compute = 0.0;
+    double comm = 0.0;
+    double saving = 0.0;
+    double total = 0.0;
+    double detectionWall = 0.0;
 
-    // Pure parallel work, communication excluded (diagnostic only).
     double algorithmComputeOnly() const { return backgroundCompute + compute; }
 
-    // Background stage + detection incl. communication, excl. saving.
-    // Both parts are wall-clock times, so waiting is counted exactly once.
     double algorithmWithComm() const { return backgroundWall + detectionWall; }
 
     double endToEnd() const { return backgroundWall + total; }
@@ -216,9 +193,6 @@ bool fileIsEmptyOrMissing(const std::string& path)
     return !fs::exists(path) || fs::file_size(path) == 0;
 }
 
-// =====================================================
-// Experiment for one sequence (called on every rank)
-// =====================================================
 bool runSequence(
     const Config& cfg,
     const std::string& sequence,
@@ -231,13 +205,8 @@ bool runSequence(
     MPI_Comm_rank(comm, &rank);
     const bool isRoot = rank == ROOT;
 
-    // ------------------------------------
-    // Common preprocessing: only the root reads the dataset.
-    // A loading error must not leave the other ranks waiting,
-    // so the root broadcasts a status together with the metadata.
-    // ------------------------------------
     std::vector<GrayImage> frames;
-    int meta[5] = {0, 0, 0, 0, 0};   // ok, width, height, totalFrames, M
+    int meta[5] = {0, 0, 0, 0, 0};
 
     if (isRoot)
     {
@@ -283,10 +252,6 @@ bool runSequence(
     const int M = meta[4];
     const int expectedMasks = totalFrames - M;
 
-    // ------------------------------------
-    // Sequential baseline (root only), measured in the same run.
-    // The other ranks wait at the barrier.
-    // ------------------------------------
     const std::string sequentialFolder = "output/sequential/" + sequence;
 
     std::vector<float> sequentialBackground;
@@ -294,7 +259,7 @@ bool runSequence(
 
     if (isRoot)
     {
-        for (int rep = 0; rep <= cfg.repetitions; ++rep)   // rep 0 = warm-up
+        for (int rep = 0; rep <= cfg.repetitions; ++rep)
         {
             const std::string folder =
                 rep == 0 ? sequentialFolder + "_warmup_temp" : sequentialFolder;
@@ -331,14 +296,10 @@ bool runSequence(
 
     MPI_Barrier(comm);
 
-    // ------------------------------------
-    // MPI: own (distributed) background + detection
-    // ------------------------------------
     const RowPartition partition = makeRowPartition(width, height, comm);
 
     if (isRoot)
     {
-        // Extra rows go to the first ranks, so back() is the smallest share.
         std::cout << "Rows per process: " << partition.pixelCounts.back() / width
                   << "-" << partition.pixelCounts.front() / width << "\n";
     }
@@ -349,7 +310,7 @@ bool runSequence(
     std::vector<float> localBackground;
     std::vector<MPITimes> mpiRuns;
 
-    for (int rep = 0; rep <= cfg.repetitions; ++rep)   // rep 0 = warm-up
+    for (int rep = 0; rep <= cfg.repetitions; ++rep)
     {
         const std::string folder =
             rep == 0 ? mpiFolder + "_warmup_temp" : mpiFolder;
@@ -357,23 +318,18 @@ bool runSequence(
         if (isRoot)
             fs::remove_all(folder);
 
-        // Start every rank together.
         MPI_Barrier(comm);
 
-        // Background stage. The closing barrier makes the wall time
-        // cover the slowest rank, not just the root.
         MPIRankTimes bg;
         const double bgStart = MPI_Wtime();
         localBackground = calculateMeanBackgroundMPI(frames, M, partition, comm, bg);
         MPI_Barrier(comm);
         const double bgWall = MPI_Wtime() - bgStart;
 
-        // Detection stage. It ends when the root has saved the last mask.
         const MPIRankTimes det = runMPIBackgroundSubtraction(
             frames, localBackground, M, totalFrames, cfg.threshold,
             partition, folder, comm);
 
-        // Reduce per-rank times outside the timed regions.
         MPITimes r;
         r.backgroundWall = bgWall;
         r.backgroundCompute = maxOverRanks(bg.computationSeconds, comm);
@@ -382,8 +338,6 @@ bool runSequence(
         r.comm = det.communicationSeconds;
         r.saving = det.savingSeconds;
         r.total = det.totalSeconds;
-        // Rank 0 finishes last (it saves after each Gatherv), and all ranks
-        // started together after the barrier, so this is the stage's wall time.
         r.detectionWall = det.totalSeconds - det.savingSeconds;
 
         if (rep == 0)
@@ -405,16 +359,12 @@ bool runSequence(
         }
     }
 
-    // Collect the distributed background for verification.
     const std::vector<float> mpiBackground =
         gatherBackgroundMPI(localBackground, partition, comm);
 
     if (!isRoot)
         return true;
 
-    // ------------------------------------
-    // Verification and results (root only)
-    // ------------------------------------
     SequentialTimes seq;
     seq.background = medianOf(sequentialRuns, [](const SequentialTimes& t) { return t.background; });
     seq.compute = medianOf(sequentialRuns, [](const SequentialTimes& t) { return t.compute; });
@@ -430,7 +380,6 @@ bool runSequence(
     mpi.saving = medianOf(mpiRuns, [](const MPITimes& t) { return t.saving; });
     mpi.total = medianOf(mpiRuns, [](const MPITimes& t) { return t.total; });
 
-    // Totals: median of the per-run totals (not the sum of medians).
     const double seqAlgorithm = medianOf(sequentialRuns, [](const SequentialTimes& t) { return t.algorithm(); });
     const double seqEndToEnd = medianOf(sequentialRuns, [](const SequentialTimes& t) { return t.endToEnd(); });
     const double mpiComputeOnly = medianOf(mpiRuns, [](const MPITimes& t) { return t.algorithmComputeOnly(); });
@@ -495,12 +444,8 @@ bool runSequence(
 
     return success;
 }
-}   // namespace
+}
 
-
-// =====================================================
-// main
-// =====================================================
 int main(int argc, char* argv[])
 {
     MPI_Init(&argc, &argv);
@@ -533,8 +478,6 @@ int main(int argc, char* argv[])
         std::ofstream performanceCsv;
         std::ofstream comparisonCsv;
 
-        // Only the root writes files. CSVs are appended, so one sweep over
-        // process counts collects all rows in the same file.
         if (isRoot)
         {
             fs::create_directories(resultsRoot);
@@ -605,8 +548,6 @@ int main(int argc, char* argv[])
     }
     catch (const std::exception& error)
     {
-        // An error on one rank would leave the others blocked inside a
-        // collective call, so stop the whole job.
         std::cerr << "FATAL ERROR (rank " << rank << "): " << error.what() << '\n';
         MPI_Abort(comm, 1);
         return 1;

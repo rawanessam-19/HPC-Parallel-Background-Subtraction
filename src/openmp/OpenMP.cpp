@@ -20,15 +20,10 @@ using Clock = std::chrono::steady_clock;
 
 namespace
 {
-    // Frames processed per parallel region. Larger batches mean fewer
-    // fork/join barriers; 64 masks of 720x576 is only ~26 MB.
     constexpr int FRAME_BATCH_SIZE = 64;
 
-    // Rows per background-estimation work unit. 8 rows of a
-    // 720-pixel frame = 23 KB of float accumulators (fits L1/L2).
     constexpr int ROWS_PER_BLOCK = 8;
 
-    // Check that all frames share one valid size.
     void validateFrames(
         const std::vector<GrayImage>& frames,
         int& width,
@@ -61,17 +56,6 @@ namespace
     }
 }
 
-
-// =====================================================
-// PARALLEL BACKGROUND ESTIMATION
-// Work unit = a block of image rows. Each thread owns whole
-// blocks, so no two threads ever write the same background pixel
-// (no races, no atomics, no reduction needed).
-// Inside a block we stream frame by frame, so the block's
-// accumulator stays in cache and frame reads stay sequential.
-// Frames are added in the same order (0..M-1) as the sequential
-// version, so every float sum is bit-identical.
-// =====================================================
 std::vector<float> calculateMeanBackgroundOpenMP(
     const std::vector<GrayImage>& frames,
     int M,
@@ -96,7 +80,6 @@ std::vector<float> calculateMeanBackgroundOpenMP(
     const int blockCount =
         (height + ROWS_PER_BLOCK - 1) / ROWS_PER_BLOCK;
 
-    // Signed int loop index: required by MSVC /openmp (OpenMP 2.0).
     #pragma omp parallel for schedule(static) num_threads(numThreads)
     for (int block = 0; block < blockCount; ++block)
     {
@@ -109,7 +92,6 @@ std::vector<float> calculateMeanBackgroundOpenMP(
 
         float* const acc = bg + begin;
 
-        // Sum this block over the first M frames.
         for (int f = 0; f < M; ++f)
         {
             const unsigned char* const src =
@@ -119,7 +101,6 @@ std::vector<float> calculateMeanBackgroundOpenMP(
                 acc[i] += static_cast<float>(src[i]);
         }
 
-        // Mean.
         for (int i = 0; i < length; ++i)
             acc[i] /= divisor;
     }
@@ -127,14 +108,6 @@ std::vector<float> calculateMeanBackgroundOpenMP(
     return background;
 }
 
-
-// =====================================================
-// PARALLEL FOREGROUND DETECTION
-// Work unit = one (frame, row) pair inside a batch.
-// The index is decoded once per ROW (not per pixel), and the
-// inner pixel loop is contiguous, so the compiler can vectorize it.
-// Arithmetic is identical to Sequential.cpp, so masks match exactly.
-// =====================================================
 ExecutionTimes runOpenMPPixelBackgroundSubtraction(
     const std::vector<GrayImage>& frames,
     const std::vector<float>& background,
@@ -185,14 +158,12 @@ ExecutionTimes runOpenMPPixelBackgroundSubtraction(
         std::vector<std::string> outputPaths(
             static_cast<std::size_t>(batchCount));
 
-        // Raw pointers so the parallel loop does no vector indexing.
         std::vector<const unsigned char*> srcPtrs(
             static_cast<std::size_t>(batchCount));
 
         std::vector<unsigned char*> dstPtrs(
             static_cast<std::size_t>(batchCount));
 
-        // Prepare output buffers and filenames (outside the timed region).
         for (int local = 0; local < batchCount; ++local)
         {
             const std::size_t li = static_cast<std::size_t>(local);
@@ -251,9 +222,6 @@ ExecutionTimes runOpenMPPixelBackgroundSubtraction(
             std::chrono::duration<double>(
                 computationEnd - computationStart).count();
 
-        // ---------------------------------------------
-        // Parallel mask saving (one file per thread task).
-        // ---------------------------------------------
         std::vector<std::exception_ptr> saveErrors(
             static_cast<std::size_t>(batchCount));
 
@@ -281,7 +249,6 @@ ExecutionTimes runOpenMPPixelBackgroundSubtraction(
             std::chrono::duration<double>(
                 savingEnd - savingStart).count();
 
-        // Exceptions cannot leave an OpenMP region; rethrow here.
         for (const std::exception_ptr& error : saveErrors)
         {
             if (error)

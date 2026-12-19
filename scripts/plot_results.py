@@ -1,10 +1,3 @@
-"""Make the result graphs from the CSV files in results/.
-
-Run from the project root:
-    python scripts/plot_results.py
-Needs: matplotlib
-Writes PNG files to results/graphs/.
-"""
 import csv
 import os
 
@@ -23,11 +16,9 @@ SIZES = ["320x240", "640x480", "1280x720", "1920x1080"]
 COLORS = ["#7fb3e8", "#3a87d6", "#1d5fa8", "#0b2f66", "#d9822b", "#8c4a14"]
 MARKERS = ["o", "s", "^", "D", "v", "P"]
 
-
 def read(*parts):
     with open(os.path.join(RES, *parts), newline="") as f:
         return list(csv.DictReader(f))
-
 
 def save(fig, ax, name, xlabel, ylabel, title, xticks):
     ax.set_xlabel(xlabel)
@@ -44,10 +35,7 @@ def save(fig, ax, name, xlabel, ylabel, title, xticks):
     plt.close(fig)
     print("wrote", os.path.join(OUT, name))
 
-
 def speedup_plot(rows, group_key, groups, x_key, y_key, title, xlabel, name, comm_key=None):
-    """One line per sequence or size. With comm_key, a dotted line adds the
-    speedup including communication (MPI)."""
     fig, ax = plt.subplots(figsize=(9, 5.5))
     xs_all = sorted({int(r[x_key]) for r in rows})
     ax.plot(xs_all, xs_all, "--", color="#999999", label="Ideal (linear)")
@@ -63,8 +51,6 @@ def speedup_plot(rows, group_key, groups, x_key, y_key, title, xlabel, name, com
     ax.legend(frameon=False, fontsize=8 if comm_key else 10, ncol=2 if comm_key else 1)
     save(fig, ax, name, xlabel, "Speedup vs Sequential", title, xs_all)
 
-
-# Baseline sequences
 speedup_plot(read("baseline", "openmp_thread_scaling_and_performance_analysis.csv"),
              "Sequence", BASELINE, "Threads", "Algorithm_Speedup",
              "OpenMP speedup, Baseline sequences (median of 5 runs)", "OpenMP threads",
@@ -74,7 +60,6 @@ speedup_plot(read("baseline", "mpi_process_scaling_and_performance_analysis.csv"
              "MPI speedup, Baseline sequences (median of 5 runs)", "MPI processes",
              "baseline_mpi_speedup.png", comm_key="WithComm_Speedup")
 
-# Dynamic Background sequences
 speedup_plot(read("dynamic_background", "openmp_thread_scaling_and_performance_analysis.csv"),
              "Sequence", DYNAMIC, "Threads", "Algorithm_Speedup",
              "OpenMP speedup, Dynamic Background sequences (median of 5 runs)", "OpenMP threads",
@@ -84,7 +69,6 @@ speedup_plot(read("dynamic_background", "mpi_process_scaling_and_performance_ana
              "MPI speedup, Dynamic Background sequences (median of 5 runs)", "MPI processes",
              "dynamic_mpi_speedup.png", comm_key="WithComm_Speedup")
 
-# Input sizes (highway, first 600 frames)
 omp_s = read("input_size_tests", "openmp_all_sizes.csv")
 mpi_s = read("input_size_tests", "mpi_all_sizes.csv")
 speedup_plot(omp_s, "Size", SIZES, "Threads", "Algorithm_Speedup",
@@ -94,7 +78,6 @@ speedup_plot(mpi_s, "Size", SIZES, "Processes", "ComputeOnly_Speedup",
              "MPI speedup by input size (highway, 600 frames, median of 10 runs)",
              "MPI processes", "mpi_speedup_by_size.png", comm_key="WithComm_Speedup")
 
-# Algorithm time vs frame size
 fig, ax = plt.subplots(figsize=(9, 5.5))
 mp = [int(s.split("x")[0]) * int(s.split("x")[1]) / 1e6 for s in SIZES]
 seq_t, omp_t, mpi_c, mpi_w = [], [], [], []

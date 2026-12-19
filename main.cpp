@@ -22,9 +22,6 @@
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 
-// =====================================================
-// Run configuration (all overridable from the command line)
-// =====================================================
 struct Config
 {
     std::string datasetRoot = "datasets/baseline";
@@ -119,15 +116,12 @@ Config parseArgs(int argc, char* argv[])
     return cfg;
 }
 
-// =====================================================
-// Timing helpers
-// =====================================================
 struct RunTimes
 {
-    double background = 0.0;   // background estimation
-    double compute = 0.0;      // foreground detection + threshold
-    double saving = 0.0;       // writing masks
-    double total = 0.0;        // detection + saving (as before)
+    double background = 0.0;
+    double compute = 0.0;
+    double saving = 0.0;
+    double total = 0.0;
 
     double algorithm() const { return background + compute; }
     double endToEnd() const { return background + total; }
@@ -168,9 +162,6 @@ RunTimes medianTimes(const std::vector<RunTimes>& runs)
     return m;
 }
 
-// Median of a per-run total, e.g. medianOf(runs, &RunTimes::algorithm).
-// The median of a sum is not the sum of the medians, so totals are
-// computed per run first.
 double medianOf(const std::vector<RunTimes>& runs, double (RunTimes::*total)() const)
 {
     std::vector<double> values;
@@ -189,9 +180,6 @@ double safeDiv(double a, double b)
     return b > 0.0 ? a / b : 0.0;
 }
 
-// =====================================================
-// Mask comparison (unchanged logic)
-// =====================================================
 struct MaskComparisonResult
 {
     size_t comparedMasks = 0;
@@ -253,7 +241,6 @@ MaskComparisonResult compareMaskFolders(
             continue;
         }
 
-        // OpenCV only decodes the PNGs; comparison is manual.
         const cv::Mat a = cv::imread(sequentialMasks[i].string(), cv::IMREAD_GRAYSCALE);
         const cv::Mat b = cv::imread(openmpMasks[i].string(), cv::IMREAD_GRAYSCALE);
 
@@ -282,16 +269,12 @@ MaskComparisonResult compareMaskFolders(
     return result;
 }
 
-// Bit-exact comparison of two background models.
 bool sameBackground(const std::vector<float>& a, const std::vector<float>& b)
 {
     return a.size() == b.size() &&
            std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
 }
 
-// =====================================================
-// main
-// =====================================================
 int main(int argc, char* argv[])
 {
     try
@@ -348,7 +331,6 @@ int main(int argc, char* argv[])
 
             try
             {
-                // Common preprocessing (not timed in the algorithm).
                 const std::vector<GrayImage> frames =
                     loadImages(cfg.datasetRoot + "/" + sequence + "/input");
 
@@ -365,15 +347,12 @@ int main(int argc, char* argv[])
                 std::cout << "Frames: " << totalFrames << " (" << width << "x"
                           << height << "), M = " << M << "\n";
 
-                // ------------------------------------
-                // Sequential: own background + detection
-                // ------------------------------------
                 const std::string sequentialFolder = sequentialRoot + "/" + sequence;
 
                 std::vector<float> sequentialBackground;
                 std::vector<RunTimes> sequentialRuns;
 
-                for (int rep = 0; rep <= cfg.repetitions; ++rep)   // rep 0 = warm-up
+                for (int rep = 0; rep <= cfg.repetitions; ++rep)
                 {
                     const std::string folder =
                         rep == 0 ? sequentialFolder + "_warmup_temp" : sequentialFolder;
@@ -415,13 +394,9 @@ int main(int argc, char* argv[])
                 if (static_cast<int>(sequentialMasks.size()) != expectedMasks)
                     throw std::runtime_error("Sequential mask count is incorrect.");
 
-                // Save the estimated background B as an image (not timed).
                 saveImage(backgroundToImage(sequentialBackground, width, height),
                           sequentialRoot + "/" + sequence + "_background.png");
 
-                // ------------------------------------
-                // OpenMP: own background + detection
-                // ------------------------------------
                 for (const int threads : cfg.threadCounts)
                 {
                     const std::string outputFolder =
@@ -430,7 +405,7 @@ int main(int argc, char* argv[])
                     std::vector<float> openmpBackground;
                     std::vector<RunTimes> openmpRuns;
 
-                    for (int rep = 0; rep <= cfg.repetitions; ++rep)   // rep 0 = warm-up
+                    for (int rep = 0; rep <= cfg.repetitions; ++rep)
                     {
                         const std::string folder =
                             rep == 0 ? outputFolder + "_warmup_temp" : outputFolder;

@@ -1,51 +1,20 @@
-# run_size_tests.ps1
-# Input-size scaling tests for main.exe (Sequential vs OpenMP) and
-# main_mpi.exe (Sequential vs MPI), WITHOUT changing the project's source.
-#
-# How it works:
-#   1. Makes resized copies of the first N frames of each sequence
-#      (320x240 ... 1920x1080) under  <TestRoot>\inputs\<size>\<seq>\input\
-#   2. For each size, runs the programs from  <TestRoot>\runs\<size>\
-#      so that their "output\" and "results\" folders are created THERE.
-#      The project's own results\ CSVs are never overwritten. The programs
-#      are pointed at the resized data with their existing --dataset option.
-#   3. Merges every size's CSV into  <TestRoot>\summary\
-#
-# By default everything goes into <project>\output\size-tests, which the
-# project's .gitignore already ignores, so git stays clean.
-#
-# Run in the same PowerShell window where main.exe already works
-# (OpenCV / MSYS2 / MS-MPI folders on PATH), for example:
-#   powershell -ExecutionPolicy Bypass -File .\scripts\run_size_tests.ps1 -Step resize
-#   powershell -ExecutionPolicy Bypass -File .\scripts\run_size_tests.ps1 -Step openmp
-#   powershell -ExecutionPolicy Bypass -File .\scripts\run_size_tests.ps1 -Step mpi
-#   powershell -ExecutionPolicy Bypass -File .\scripts\run_size_tests.ps1 -Step summary
-
 param(
     [ValidateSet("resize", "openmp", "mpi", "summary", "all")]
     [string]$Step = "all",
 
-    # Folder that holds the ORIGINAL CDnet sequences (<seq>\input\*.jpg). Only read.
-    # Default: <project>\datasets\baseline
     [string]$DatasetRoot = "",
 
-    # The project folder. Default: the parent of this script's folder.
     [string]$ProjectDir = "",
 
-    # Everything this script creates goes here.
-    # Default: <project>\output\size-tests
     [string]$TestRoot = "",
 
-    # Default: <TestRoot>\bin\main.exe and main_mpi.exe
     [string]$MainExe = "",
     [string]$MpiExe  = "",
 
     [string[]]$Sequences = @("highway"),
 
-    # "native" = original resolution (same frame count as the others).
     [string[]]$Sizes = @("320x240", "640x480", "1280x720", "1920x1080"),
 
-    # Frames taken from the start of each sequence (same for every size).
     [int]$MaxFrames = 600,
 
     [string[]]$Threads   = @(1, 2, 4, 6, 8, 10, 12, 16),
@@ -55,8 +24,6 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-# "powershell -File" passes "a,b,c" as ONE string; split it so lists work
-# whichever way the script is started.
 function Split-List($items) { return @($items | ForEach-Object { "$_".Split(",") } | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }) }
 $Sequences = Split-List $Sequences
 $Sizes     = Split-List $Sizes
@@ -69,10 +36,6 @@ if ($TestRoot -eq "") { $TestRoot = Join-Path $ProjectDir "output\size-tests" }
 if ($MainExe  -eq "") { $MainExe  = Join-Path $TestRoot "bin\main.exe" }
 if ($MpiExe   -eq "") { $MpiExe   = Join-Path $TestRoot "bin\main_mpi.exe" }
 
-# ---------------------------------------------------------------
-# Inside the project, only the git-ignored output\ folder is used,
-# so src\, results\ etc. are never touched.
-# ---------------------------------------------------------------
 function Get-FullDir([string]$p) {
     return ([System.IO.Path]::GetFullPath($p)).TrimEnd('\') + '\'
 }
@@ -101,12 +64,8 @@ foreach ($size in $Sizes) {
 
 Start-Transcript -Path (Join-Path $logsRoot "log_${Step}_$stamp.txt") | Out-Null
 
-# ---------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------
 function Get-SourceFrames([string]$folder, [int]$count) {
     if (-not (Test-Path $folder)) { throw "Input folder not found: $folder" }
-    # Same order as the C++ loader (sorted by file name).
     return Get-ChildItem -Path $folder -File |
         Where-Object { $_.Extension -match '^\.(jpg|jpeg|png|bmp)$' } |
         Sort-Object Name |
@@ -117,14 +76,13 @@ function Resize-Sequence([string]$src, [string]$dst, [string]$size, [int]$count)
     $files = @(Get-SourceFrames $src $count)
     if ($files.Count -eq 0) { throw "No frames in $src" }
 
-    # Skip if this size was already made with the same number of frames.
     if (Test-Path $dst) {
         $have = @(Get-ChildItem -Path $dst -File).Count
         if ($have -eq $files.Count) {
             Write-Host "  already done ($have frames), skipping"
             return
         }
-        Remove-Item -Recurse -Force $dst   # inside TestRoot only
+        Remove-Item -Recurse -Force $dst
     }
     New-Item -ItemType Directory -Force $dst | Out-Null
 
@@ -139,7 +97,7 @@ function Resize-Sequence([string]$src, [string]$dst, [string]$size, [int]$count)
     $h = [int]$parts[1]
 
     $attr = New-Object System.Drawing.Imaging.ImageAttributes
-    $attr.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)   # clean borders
+    $attr.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)
 
     $i = 0
     foreach ($f in $files) {
@@ -153,7 +111,6 @@ function Resize-Sequence([string]$src, [string]$dst, [string]$size, [int]$count)
             $g.DrawImage($img, $rect, 0, 0, $img.Width, $img.Height,
                          [System.Drawing.GraphicsUnit]::Pixel, $attr)
             $g.Dispose()
-            # PNG = lossless, so no extra JPEG noise is added. The loader accepts .png.
             $bmp.Save((Join-Path $dst ($f.BaseName + ".png")),
                       [System.Drawing.Imaging.ImageFormat]::Png)
             $bmp.Dispose()
@@ -173,9 +130,6 @@ function Assert-Exe([string]$path) {
     return (Resolve-Path $path).Path
 }
 
-# ---------------------------------------------------------------
-# Step: resize
-# ---------------------------------------------------------------
 if ($Step -eq "resize" -or $Step -eq "all") {
     Add-Type -AssemblyName System.Drawing
     foreach ($size in $Sizes) {
@@ -189,9 +143,6 @@ if ($Step -eq "resize" -or $Step -eq "all") {
 
 $failed = @()
 
-# ---------------------------------------------------------------
-# Step: openmp (main.exe: Sequential vs OpenMP, all thread counts)
-# ---------------------------------------------------------------
 if ($Step -eq "openmp" -or $Step -eq "all") {
     $exe = Assert-Exe $MainExe
     foreach ($size in $Sizes) {
@@ -210,15 +161,11 @@ if ($Step -eq "openmp" -or $Step -eq "all") {
     }
 }
 
-# ---------------------------------------------------------------
-# Step: mpi (main_mpi.exe: Sequential vs MPI, one launch per P)
-# ---------------------------------------------------------------
 if ($Step -eq "mpi" -or $Step -eq "all") {
     $exe = Assert-Exe $MpiExe
     foreach ($size in $Sizes) {
         $runDir = Join-Path $runsRoot $size
         New-Item -ItemType Directory -Force $runDir | Out-Null
-        # main_mpi.exe APPENDS to its CSVs, so start this size fresh.
         Remove-Item -ErrorAction SilentlyContinue `
             (Join-Path $runDir "results\mpi_process_scaling_and_performance_analysis.csv"),
             (Join-Path $runDir "results\sequential_mpi_pixel_comparison.csv")
@@ -236,9 +183,6 @@ if ($Step -eq "mpi" -or $Step -eq "all") {
     }
 }
 
-# ---------------------------------------------------------------
-# Step: summary (merge all sizes into one CSV per program)
-# ---------------------------------------------------------------
 function Merge-Results([string]$csvName, [string]$outName, [string[]]$shortCols, [string]$shortName) {
     $rows = @()
     foreach ($size in $Sizes) {

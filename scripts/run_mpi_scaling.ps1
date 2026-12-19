@@ -1,12 +1,3 @@
-# Sweep main_mpi.exe over several MPI process counts.
-# One mpiexec launch per process count; every launch appends its rows to
-# results/mpi_process_scaling_and_performance_analysis.csv and
-# results/sequential_mpi_pixel_comparison.csv.
-#
-# Run from the project root, for example:
-#   .\scripts\run_mpi_scaling.ps1
-#   .\scripts\run_mpi_scaling.ps1 -Processes 1,2,3,4,8 -ExtraArgs '--sequences','highway','--reps','3'
-
 param(
     [int[]]$Processes = @(1, 2, 4, 8),
     [string]$Exe = ".\main_mpi.exe",

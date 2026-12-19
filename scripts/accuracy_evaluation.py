@@ -1,32 +1,3 @@
-"""Accuracy evaluation of the mean-background method against the CDnet groundtruth.
-
-For each sequence this script:
-  1. builds the mean background B from the first M = ratio * N frames
-     (float32, frames added in order, the same arithmetic as the C++ code),
-  2. makes the mask |X - B| > TH for every detection frame inside the
-     sequence's temporal ROI (temporalROI.txt),
-  3. compares every mask with the groundtruth and reports
-     TP, FP, FN, TN, Precision, Recall, F1, IoU, Specificity and PWC,
-  4. repeats step 2-3 for several thresholds, to show how TH was chosen.
-
-Groundtruth pixels that are not 0 or 255 (shadow, unknown, outside the ROI)
-are ignored, as in the CDnet evaluation. The groundtruth is only read here,
-never by the background subtraction itself.
-
-Because the Sequential, OpenMP and MPI masks are pixel-identical (see the
-*_pixel_comparison.csv files), these numbers hold for all three versions.
-With --mask-root output/sequential the masks written by main.exe are scored
-instead of the ones computed here (only for the --threshold value).
-
-Usage (from the project root):
-    python scripts/accuracy_evaluation.py --dataset datasets/baseline --sequences highway,pedestrians
-Outputs (in --out, default results/accuracy/):
-    accuracy_summary.csv       one row per sequence at --threshold
-    threshold_sweep.csv        one row per sequence and threshold
-    f1_vs_threshold.png        F1 against TH (needs matplotlib)
-Needs: numpy, opencv-python (matplotlib optional)
-"""
-
 import argparse
 import csv
 import os
@@ -37,13 +8,11 @@ import numpy as np
 
 EXTS = (".jpg", ".jpeg", ".png", ".bmp")
 
-
 def read_gray(path):
     img = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
     if img is None:
         sys.exit(f"Could not read {path}")
     return img
-
 
 def find_gt(gt_dir, frame_no):
     for ext in (".png", ".bmp", ".jpg"):
@@ -51,7 +20,6 @@ def find_gt(gt_dir, frame_no):
         if os.path.isfile(p):
             return p
     return None
-
 
 def metrics(tp, fp, fn, tn):
     precision = tp / (tp + fp) if tp + fp else 0.0
@@ -61,7 +29,6 @@ def metrics(tp, fp, fn, tn):
     specificity = tn / (tn + fp) if tn + fp else 0.0
     pwc = 100.0 * (fp + fn) / (tp + fp + fn + tn) if tp + fp + fn + tn else 0.0
     return precision, recall, f1, iou, specificity, pwc
-
 
 def evaluate(seq_dir, ratio, thresholds, mask_dir, main_th, step):
     input_dir = os.path.join(seq_dir, "input")
@@ -77,17 +44,16 @@ def evaluate(seq_dir, ratio, thresholds, mask_dir, main_th, step):
     if os.path.isfile(roi_file):
         first, last = (int(v) for v in open(roi_file).read().split()[:2])
 
-    # Mean background: float32, frames added in order (same as the C++ code).
     background = None
     for f in files[:m]:
         frame = read_gray(os.path.join(input_dir, f)).astype(np.float32)
         background = frame if background is None else background + frame
     background /= np.float32(m)
 
-    counts = {th: np.zeros(4, np.int64) for th in thresholds}  # tp, fp, fn, tn
+    counts = {th: np.zeros(4, np.int64) for th in thresholds}
     cpp_counts = np.zeros(4, np.int64)
     used = 0
-    start = max(m + 1, first)  # frame numbers are 1-based; detection starts at M+1
+    start = max(m + 1, first)
     for frame_no in range(start, min(last, n) + 1, step):
         gt_path = find_gt(gt_dir, frame_no)
         if gt_path is None:
@@ -112,7 +78,6 @@ def evaluate(seq_dir, ratio, thresholds, mask_dir, main_th, step):
     if mask_dir:
         counts[main_th] = cpp_counts
     return n, m, used, counts
-
 
 def main():
     p = argparse.ArgumentParser()
@@ -185,7 +150,6 @@ def main():
     fig.tight_layout()
     fig.savefig(os.path.join(args.out, "f1_vs_threshold.png"), dpi=150)
     print(f"Wrote {args.out}/accuracy_summary.csv, threshold_sweep.csv, f1_vs_threshold.png")
-
 
 if __name__ == "__main__":
     main()
